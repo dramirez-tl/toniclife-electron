@@ -50,6 +50,12 @@ import {
 } from '@/hooks/usePos';
 import { posApi } from '@/lib/posApi';
 import { formatTime, localDateOf } from '@/lib/date';
+import {
+  corteOnlinePrint,
+  corteTotals,
+  onlineNotice,
+  onlineOrdersOf,
+} from '@/lib/corteOnline';
 import { openFileFromApi, openXlsxFromApi } from '@/lib/openXlsx';
 import { isCfdiCountry } from '@/lib/invoiceEligibility';
 import {
@@ -62,6 +68,7 @@ import {
   type TerminalRow,
 } from '@/lib/terminalRows';
 import type { Sale } from '@/types/pos';
+import { CorteOnlineOrders } from './CorteOnlineOrders';
 import { GlobalDayCard } from './GlobalDayCard';
 import { GlobalDaysTable } from './GlobalDaysTable';
 import type { SalesRange } from './RecentSales';
@@ -256,6 +263,12 @@ export function CorteModal({
       ].filter((r) => Number(r.value) > 0)
     : [];
 
+  // Pedidos en línea de la sucursal (17-nov-2026): se pagaron en la tienda y
+  // se surten o recogen aquí. Van aparte de la caja; null = no hay o el corte
+  // no los trae (una sola caja, servidor anterior).
+  const onlineBlock = onlineOrdersOf(summary);
+  const onlineMissing = onlineNotice(summary);
+
   // Desglose por terminal (licencia POS). Solo se muestra e imprime cuando la
   // sucursal cobró con más de una terminal en el rango y NO se filtró por
   // caja: ahí el supervisor necesita separar el corte por caja.
@@ -278,6 +291,8 @@ export function CorteModal({
 
   async function handlePrint() {
     if (!summary) return;
+    // Pedidos en línea de la sucursal: se imprimen aparte de la caja.
+    const onlinePrint = corteOnlinePrint(summary);
     setPrinting(true);
     const r = await window.toniclife.printer.printCorte({
       branchName,
@@ -295,6 +310,7 @@ export function CorteModal({
         label: p.label,
         amount: Number(p.value),
       })),
+      ...(onlinePrint ? { online: onlinePrint } : {}),
       terminals: multiTerminal
         ? terminalRows.map((t) => ({
             label: t.label,
@@ -537,11 +553,27 @@ export function CorteModal({
                 />
               )}
 
+              {/* Pedidos en línea de la sucursal: aparte de la caja */}
+              {onlineBlock && (
+                <CorteOnlineOrders
+                  block={onlineBlock}
+                  totals={corteTotals(summary)}
+                  fmt={fmt}
+                  branchTz={branchTz}
+                  singleDay={singleDay}
+                />
+              )}
+              {onlineMissing && (
+                <p className="rounded-md bg-sky-50 px-3 py-2 text-xs text-sky-900">
+                  {onlineMissing}
+                </p>
+              )}
+
               {/* Tabla de ventas */}
               <div>
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-foreground">
-                    Ventas ({sales.length})
+                    {onlineBlock ? 'Ventas de caja' : 'Ventas'} ({sales.length})
                   </h3>
                   <Button
                     variant="outline"

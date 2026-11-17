@@ -216,6 +216,16 @@ export interface CorteTerminalRow {
   amount: number;
 }
 
+export interface CorteOnlineSection {
+  count: number;
+  total: number;
+  /** Caja + en línea. */
+  branchTotal: number;
+  payments: { label: string; count: number; amount: number }[];
+  /** `tag`: TARJ / OXXO, para saber con qué se cobró cada pedido. */
+  orders: { orderNumber: string; tag: string; total: number }[];
+}
+
 export interface CorteReceiptInput {
   branchName: string;
   date: string; // YYYY-MM-DD (día del corte o "Desde" del rango)
@@ -239,6 +249,10 @@ export interface CorteReceiptInput {
 
   // Desglose
   payments: CortePaymentRow[];
+
+  /** Pedidos en línea de la sucursal: se cobraron en la tienda en línea (tarjeta
+   *  u OXXO por Stripe), no en la caja. Van aparte, con el total de la sucursal. */
+  online?: CorteOnlineSection;
 
   /** Desglose por terminal: solo se imprime cuando hay más de una
    *  (sucursales con varias cajas separan su corte). */
@@ -509,6 +523,38 @@ function renderCorte(p: ReceiptWriter, input: CorteReceiptInput): void {
     for (const t of terminals) {
       p.line(
         labelValue(`${t.label} (${t.salesCount})`, fmt(t.amount), cols),
+      );
+    }
+    p.line(sep);
+  }
+
+  // --- PEDIDOS EN LINEA (cobrados en la tienda, no en la caja) ---
+  const online = input.online;
+  if (online && online.count > 0) {
+    p.bold(true).line(`PEDIDOS EN LINEA (${online.count})`).bold(false);
+    p.line('Cobrados en la tienda en linea.'.slice(0, cols));
+    p.line('No entran a la caja.'.slice(0, cols));
+    for (const row of online.payments) {
+      p.line(labelValue(`${row.label} (${row.count})`, fmt(row.amount), cols));
+    }
+    p.line(labelValue('Total en linea', fmt(online.total), cols));
+    p.bold(true)
+      .line(labelValue('TOTAL SUCURSAL', fmt(online.branchTotal), cols))
+      .bold(false);
+    p.line('(caja + pedidos en linea)'.slice(0, cols));
+    const wTotalOnline = input.paperWidth === 80 ? 10 : 8;
+    const wTag = 5;
+    const wOrder = cols - wTag - wTotalOnline;
+    for (const o of online.orders) {
+      p.line(
+        itemLineFixed(
+          o.orderNumber,
+          o.tag,
+          fmt(Number(o.total)),
+          wOrder,
+          wTag,
+          wTotalOnline,
+        ),
       );
     }
     p.line(sep);

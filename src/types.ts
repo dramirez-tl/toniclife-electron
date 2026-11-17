@@ -201,6 +201,15 @@ export interface CorteReceiptPayload {
   totalRefunds: number;
   refundsCount: number;
   payments: Array<{ label: string; amount: number }>;
+  /** Pedidos en línea de la sucursal (cobrados en la tienda, no en la caja):
+   *  se imprimen aparte, con el total de la sucursal (caja + en línea). */
+  online?: {
+    count: number;
+    total: number;
+    branchTotal: number;
+    payments: Array<{ label: string; count: number; amount: number }>;
+    orders: Array<{ orderNumber: string; tag: string; total: number }>;
+  };
   /** Desglose por terminal (solo se imprime si la sucursal tiene varias). */
   terminals?: Array<{ label: string; salesCount: number; amount: number }>;
   sales: Array<{

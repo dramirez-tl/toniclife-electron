@@ -359,6 +359,48 @@ export interface DailySalesSummary {
    *  cajas separan su corte. posLicenseId null = sin licencia (modo staff /
    *  call center). Ausente en APIs anteriores. */
   byTerminal?: DailySalesTerminalRow[];
+  /** Pedidos de la tienda en línea PAGADOS de la sucursal (la que surte o donde
+   *  se recogen) en el rango. Van APARTE: no entran a totalSales, totalAmount ni
+   *  a las formas de pago de la caja. Ausente en APIs anteriores al 17-nov-2026. */
+  onlineOrders?: OnlineOrdersBlock;
+}
+
+/** Con qué se cobró un pedido en línea. */
+export type OnlineGatewayKey = 'stripe_card' | 'stripe_oxxo' | 'other' | 'unknown';
+
+export interface OnlineOrderView {
+  id: string;
+  orderNumber: string;
+  /** Momento del pedido (ISO 8601 UTC). */
+  orderedAt: string;
+  customerName: string;
+  customerNumber: string | null;
+  total: number;
+  units: number;
+  paymentKey: OnlineGatewayKey;
+  /** "Tarjeta en línea (Stripe)", "OXXO (Stripe)"… */
+  paymentLabel: string;
+  /** Referencia de la ficha de OXXO. */
+  paymentReference: string | null;
+  paidAt: string | null;
+  deliveryMode: 'pickup' | 'shipping';
+  deliveryStatus: string | null;
+  /** "Por surtir", "Listo para recoger", "Entregado"… */
+  deliveryLabel: string;
+  deliveredAt: string | null;
+  receivedByName: string | null;
+}
+
+export interface OnlineOrdersBlock {
+  /** false = este corte no los trae (ver `reason`). */
+  included: boolean;
+  /** register_filter = corte de una sola caja; error = no se pudieron leer. */
+  reason: 'register_filter' | 'error' | null;
+  count: number;
+  total: number;
+  units: number;
+  byPayment: { key: OnlineGatewayKey; label: string; count: number; total: number }[];
+  orders: OnlineOrderView[];
 }
 
 export interface DailySalesTerminalRow {
