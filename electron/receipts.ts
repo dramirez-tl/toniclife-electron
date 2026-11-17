@@ -1299,6 +1299,8 @@ export interface PickupOrderReceiptItemRow {
   madeToOrder?: boolean;
   /** Texto de personalización que pidió el comprador. */
   personalization?: string;
+  /** Piezas de REGALO de una promoción (renglón a $0): la hoja lo dice. */
+  gift?: boolean;
   /** Piezas del kit/paquete/promo; quantity = piezas a juntar (ya
    *  multiplicada por la cantidad del renglón). */
   components?: { sku?: string; name: string; quantity: number }[];
@@ -1327,6 +1329,8 @@ export interface PickupOrderReceiptInput {
   items: PickupOrderReceiptItemRow[];
   /** Total de piezas del pedido. */
   totalUnits: number;
+  /** De ese total, cuántas son de regalo (promociones). */
+  giftUnits?: number;
   /** Solo en el comprobante de entrega. */
   receivedByName?: string;
   /** ISO. */
@@ -1413,9 +1417,17 @@ function renderPickupOrder(
   p.bold(true)
     .line(handoff ? '    Cant  Producto' : '    Cant  Producto (palomear)')
     .bold(false);
-  const printRow = (head: string, title: string, maxLines: number) => {
+  // `tail` ("(REGALO)") nunca se pierde: va al final del último renglón del
+  // nombre si cabe y, si no, en un renglón propio.
+  const printRow = (head: string, title: string, maxLines: number, tail = '') => {
     const indent = ' '.repeat(head.length);
-    const lines = wrapWords(title, Math.max(8, cols - head.length), maxLines);
+    const width = Math.max(8, cols - head.length);
+    const lines = wrapWords(title, width, maxLines);
+    if (tail) {
+      const last = lines.length - 1;
+      if (lines[last].length + 1 + tail.length <= width) lines[last] += ' ' + tail;
+      else lines.push(tail);
+    }
     p.line((head + lines[0]).slice(0, cols));
     for (const extra of lines.slice(1)) p.line((indent + extra).slice(0, cols));
   };
@@ -1424,7 +1436,14 @@ function renderPickupOrder(
       (it.sku ? `(${it.sku}) ${it.name}` : it.name) +
       (it.madeToOrder ? ' (BAJO PEDIDO)' : '');
     // padStart y no padLeft: padLeft recorta las cantidades de 4 cifras.
-    printRow(`${box} ${String(it.quantity).padStart(3)} x `, title, 3);
+    // Las piezas de regalo de una promoción vienen en su propio renglón: se
+    // entregan igual, y la hoja lo dice para que no parezca que falta el regalo.
+    printRow(
+      `${box} ${String(it.quantity).padStart(3)} x `,
+      title,
+      3,
+      it.gift ? '(REGALO)' : '',
+    );
     if (it.personalization) {
       for (const line of wrapWords(`Personalización: ${it.personalization}`, Math.max(8, cols - 4), 3)) {
         p.line(('    ' + line).slice(0, cols));
@@ -1441,6 +1460,9 @@ function renderPickupOrder(
   p.line(sep);
   p.line(labelValue('Productos', String(input.items.length), cols));
   p.line(labelValue('Piezas', String(input.totalUnits), cols));
+  if (input.giftUnits && input.giftUnits > 0) {
+    p.line(labelValue('  De regalo (incluidas)', String(input.giftUnits), cols));
+  }
   p.line(sep);
 
   if (input.buyerNotes) {

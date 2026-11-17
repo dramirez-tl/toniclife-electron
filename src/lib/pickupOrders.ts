@@ -445,6 +445,36 @@ export function pickupBuyerLabel(order: {
 }
 
 /** "3 pzas" / "1 pza". */
+/**
+ * Renglones que son piezas de REGALO de una promoción ("lleva 3, paga 2"): el pedido en
+ * línea los trae en su propio renglón, a $0, junto al renglón pagado del mismo producto. Se
+ * entregan igual que los demás; la pantalla y la hoja lo dicen para que no parezca que falta
+ * el regalo (caso Naucalpan, 17-nov-2026). En los pedidos en línea de noviembre de 2026 todo
+ * renglón a $0 era regalo de promoción.
+ *
+ * Si NINGÚN renglón trae precio (un servidor que no los manda) no se marca nada: no hay cómo
+ * distinguir y un pedido no puede ser puro regalo.
+ */
+export function pickupGiftItemIds(items: PickupOrderItem[]): ReadonlySet<string> {
+  if (!items.some((it) => it.unitPrice > 0)) return new Set();
+  return new Set(
+    items
+      .filter((it) => it.quantity > 0 && !(it.unitPrice > 0) && !(it.total > 0))
+      .map((it) => it.id),
+  );
+}
+
+/** Piezas de regalo del pedido (suma de sus renglones de regalo). */
+export function pickupGiftUnits(items: PickupOrderItem[]): number {
+  const gifts = pickupGiftItemIds(items);
+  return items.reduce((sum, it) => (gifts.has(it.id) ? sum + it.quantity : sum), 0);
+}
+
+/** "20 pzas (5 de regalo)"; sin regalos, solo las piezas. */
+export function unitsWithGiftsLabel(units: number, giftUnits: number): string {
+  return giftUnits > 0 ? `${unitsLabel(units)} (${giftUnits} de regalo)` : unitsLabel(units);
+}
+
 export function unitsLabel(units: number): string {
   return `${units} ${units === 1 ? 'pza' : 'pzas'}`;
 }
@@ -736,10 +766,13 @@ export function buildPickupReceiptPayload(
   const otherRecipient =
     !!recipient &&
     normalizeSearchText(recipient) !== normalizeSearchText(customerName);
+  const gifts = pickupGiftItemIds(order.items);
+  const giftUnits = pickupGiftUnits(order.items);
   const items = order.items.map((it) => ({
     sku: it.productSku || undefined,
     name: it.productName,
     quantity: it.quantity,
+    ...(gifts.has(it.id) ? { gift: true } : {}),
     ...(it.madeToOrder ? { madeToOrder: true } : {}),
     ...(it.personalization ? { personalization: it.personalization } : {}),
     ...(it.components && it.components.length > 0
@@ -769,6 +802,7 @@ export function buildPickupReceiptPayload(
       items.length > 0
         ? items.reduce((sum, it) => sum + it.quantity, 0)
         : order.itemsUnits,
+    ...(giftUnits > 0 ? { giftUnits } : {}),
     branchNotes: order.warehouseNotes ?? undefined,
   };
   if (mode === 'handoff') {

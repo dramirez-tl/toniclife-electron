@@ -27,11 +27,14 @@ import {
   pickupButtonTitle,
   pickupCheckKeys,
   pickupCheckProgress,
+  pickupGiftItemIds,
+  pickupGiftUnits,
   pickupItemCheckKeys,
   pickupStatusLabel,
   pickupSummary,
   pickupTabOf,
   unitsLabel,
+  unitsWithGiftsLabel,
 } from './pickupOrders';
 import type {
   PickupOrder,
@@ -719,5 +722,50 @@ describe('hoja que se imprime', () => {
 
   it('sin renglones usa las piezas que reporta el pedido', () => {
     expect(buildPickupReceiptPayload(detail({ items: [], itemsUnits: 4 }), 'picking', branch).totalUnits).toBe(4);
+  });
+});
+
+describe('piezas de regalo de una promoción', () => {
+  // "Lleva 3, paga 2": el pedido trae el renglón pagado y, aparte, el de regalo a $0.
+  const paid = item({ id: 'r-1', quantity: 4, unitPrice: 41, total: 164 });
+  const gift = item({ id: 'r-2', quantity: 2, unitPrice: 0, total: 0 });
+
+  it('el renglón a $0 es regalo; el pagado no', () => {
+    expect([...pickupGiftItemIds([paid, gift])]).toEqual(['r-2']);
+    expect(pickupGiftUnits([paid, gift])).toBe(2);
+    expect(pickupGiftUnits([paid, KIT])).toBe(0);
+  });
+
+  it('si ningún renglón trae precio no se marca nada (no hay cómo distinguir)', () => {
+    const noPrices = [
+      item({ id: 'r-1', unitPrice: 0, total: 0 }),
+      item({ id: 'r-2', unitPrice: 0, total: 0 }),
+    ];
+    expect(pickupGiftItemIds(noPrices).size).toBe(0);
+    expect(pickupGiftUnits(noPrices)).toBe(0);
+    expect(pickupGiftUnits([])).toBe(0);
+  });
+
+  it('las piezas se leen con su regalo', () => {
+    expect(unitsWithGiftsLabel(20, 5)).toBe('20 pzas (5 de regalo)');
+    expect(unitsWithGiftsLabel(15, 0)).toBe('15 pzas');
+  });
+
+  it('la hoja marca el renglón de regalo y cuenta sus piezas', () => {
+    const payload = buildPickupReceiptPayload(
+      detail({ items: [paid, gift], itemsCount: 2, itemsUnits: 6 }),
+      'picking',
+      { branchName: 'Naucalpan TL' },
+    );
+    expect(payload.items).toEqual([
+      { sku: '8012', name: 'TONIC LIFE', quantity: 4 },
+      { sku: '8012', name: 'TONIC LIFE', quantity: 2, gift: true },
+    ]);
+    expect(payload.totalUnits).toBe(6);
+    expect(payload.giftUnits).toBe(2);
+    // Sin regalos, la hoja no trae el dato.
+    expect(
+      buildPickupReceiptPayload(detail(), 'picking', { branchName: 'Naucalpan TL' }),
+    ).not.toHaveProperty('giftUnits');
   });
 });

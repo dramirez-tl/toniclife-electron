@@ -33,9 +33,11 @@ import {
   normalizeSearchText,
   pickupCheckKeys,
   pickupCheckProgress,
+  pickupGiftItemIds,
+  pickupGiftUnits,
   pickupItemCheckKeys,
   pickupStatusLabel,
-  unitsLabel,
+  unitsWithGiftsLabel,
   type PickupPrintVia,
   type PickupReceiptMode,
 } from '@/lib/pickupOrders';
@@ -337,7 +339,7 @@ export function PickupOrderDetailPane({
             )}
             <div className="mt-2 flex flex-wrap items-baseline justify-end gap-x-4 text-sm">
               <span className="text-muted-foreground">
-                {unitsLabel(row.itemsUnits)} · {row.itemsCount}{' '}
+                {unitsWithGiftsLabel(row.itemsUnits, pickupGiftUnits(items))} · {row.itemsCount}{' '}
                 {row.itemsCount === 1 ? 'producto' : 'productos'}
               </span>
               <span className="font-semibold text-foreground">
@@ -456,6 +458,8 @@ function ItemsTable({
   const toggle = (key: string) => {
     if (checkable && !disabled) onToggle(key);
   };
+  // Piezas de regalo de una promoción: van en su propio renglón y se entregan igual.
+  const gifts = pickupGiftItemIds(items);
   return (
     <div className="overflow-hidden rounded-md border">
       <Table className="text-sm">
@@ -521,6 +525,11 @@ function ItemsTable({
                   </TableCell>
                   <TableCell className="whitespace-normal px-3 py-2 text-foreground">
                     <span className={isKit ? 'font-medium' : ''}>{it.productName}</span>
+                    {gifts.has(it.id) && (
+                      <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-amber-900">
+                        Regalo
+                      </span>
+                    )}
                     {it.madeToOrder && (
                       <span className="ml-2 rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-medium text-violet-800">
                         Bajo pedido

@@ -371,12 +371,16 @@ export interface PickupOrderReceiptPayload {
     /** Producto bajo pedido. */
     madeToOrder?: boolean;
     personalization?: string;
+    /** Piezas de REGALO de una promoción (renglón a $0). */
+    gift?: boolean;
     /** Piezas de un kit/paquete/promo; quantity = piezas a juntar (ya
      *  multiplicada por la cantidad del renglón). */
     components?: Array<{ sku?: string; name: string; quantity: number }>;
   }>;
   /** Total de piezas del pedido. */
   totalUnits: number;
+  /** De ese total, cuántas son de regalo (promociones). */
+  giftUnits?: number;
   /** Solo en el comprobante de entrega. */
   receivedByName?: string;
   /** ISO. */
