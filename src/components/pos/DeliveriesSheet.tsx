@@ -2,12 +2,15 @@
 // (Call Center) arranca con "Mis entregas" (las que capturó la persona);
 // también se pueden ver todas las que surte la sucursal. Se refresca solo
 // cada minuto mientras está abierto. Clic en el folio abre la venta.
-// Las entregas que comparten clave de envío (pedido consolidado, mig 162)
-// se muestran como una sola tarjeta con todas sus ventas.
+// Las entregas que comparten clave de envío se muestran como una sola tarjeta
+// con todas sus ventas. Un ENVÍO con folio (API mig 211) muestra su folio y si
+// sigue "en captura" (Almacén todavía no lo surte); desde aquí se puede
+// terminar el que se quedó abierto.
 
 import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Loader2, Truck, RefreshCw, Package } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Loader2, Truck, RefreshCw, Package, PackageCheck } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
   Sheet,
@@ -17,7 +20,9 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { posApi } from '@/lib/posApi';
+import { getApiErrorMessage } from '@/lib/apiError';
 import { formatDateTime } from '@/lib/date';
+import { shipmentCountsText } from '@/lib/shipments';
 import {
   DELIVERY_STATUS_LABELS,
   type PosDelivery,
@@ -44,6 +49,8 @@ interface DeliveriesSheetProps {
   /** true en modo staff: habilita "Mis entregas". */
   staffMode: boolean;
   onSelectSale: (saleId: string) => void;
+  /** Se terminó un envío desde aquí (si era el del carrito, PosScreen lo suelta). */
+  onShipmentClosed?: (shipmentId: string) => void;
 }
 
 export function DeliveriesSheet({
@@ -54,7 +61,9 @@ export function DeliveriesSheet({
   branchTz,
   staffMode,
   onSelectSale,
+  onShipmentClosed,
 }: DeliveriesSheetProps) {
+  const queryClient = useQueryClient();
   const [scope, setScope] = useState<Scope>(staffMode ? 'mine' : 'branch');
   const [filter, setFilter] = useState<Filter>('open');
   const effectiveScope: Scope = staffMode ? scope : 'branch';
@@ -74,6 +83,22 @@ export function DeliveriesSheet({
     refetchInterval: isOpen ? 60_000 : false,
   });
   const rows = query.data?.data ?? [];
+  // Terminar un envío que se quedó en captura: Almacén ya lo puede surtir.
+  const finish = useMutation({
+    mutationFn: (shipmentId: string) => posApi.closeShipment(shipmentId),
+    onSuccess: (closed) => {
+      toast.success(
+        `Envío ${closed.folio} terminado con ${shipmentCountsText(closed.salesCount, closed.unitsTotal)}: Almacén ya lo puede surtir.`,
+        { duration: 7000 },
+      );
+      void queryClient.invalidateQueries({ queryKey: ['pos-deliveries'] });
+      void queryClient.invalidateQueries({ queryKey: ['pos-shipments'] });
+      onShipmentClosed?.(closed.id);
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'No se pudo terminar el envío'));
+    },
+  });
   // Un envío consolidado = una tarjeta con todas sus ventas (mismo orden
   // en que el API entrega la primera de ellas).
   const groups = useMemo(() => {
@@ -167,12 +192,26 @@ export function DeliveriesSheet({
             </p>
           ) : (
             groups.map((members) =>
-              members.length > 1 || (members[0].shipmentSize ?? 1) > 1 ? (
+              members.length > 1 ||
+              (members[0].shipmentSize ?? 1) > 1 ||
+              members[0].shipmentFolio ? (
                 <ShipmentRow
                   key={members[0].shipmentKey ?? members[0].id}
                   members={members}
                   branchTz={branchTz}
                   onSelectSale={onSelectSale}
+                  onFinish={(shipmentId, folio) => {
+                    // Terminarlo avisa a Almacén: se confirma (el envío puede
+                    // ser de otra agente que todavía le está sumando ventas).
+                    if (
+                      window.confirm(
+                        `¿Terminar el envío ${folio}? Almacén lo recibe para surtirlo y ya no estará en captura.`,
+                      )
+                    ) {
+                      finish.mutate(shipmentId);
+                    }
+                  }}
+                  finishingId={finish.isPending ? finish.variables : undefined}
                 />
               ) : (
                 <DeliveryRow
@@ -260,17 +299,23 @@ function DeliveryRow({
   );
 }
 
-/** Tarjeta de un envío consolidado: un paquete, varias ventas. */
+/** Tarjeta de un envío: un paquete, una o varias ventas. */
 function ShipmentRow({
   members,
   branchTz,
   onSelectSale,
+  onFinish,
+  finishingId,
 }: {
   members: PosDelivery[];
   branchTz?: string;
   onSelectSale: (saleId: string) => void;
+  onFinish: (shipmentId: string, folio: string) => void;
+  finishingId?: string;
 }) {
   const head = members[0];
+  // Envío con folio que sigue en captura: Almacén todavía no lo surte.
+  const inCapture = head.shipmentStatus === 'open';
   const total = head.shipmentSize ?? members.length;
   const units = members.reduce((acc, m) => acc + (m.itemsUnits ?? 0), 0);
   const lastStep =
@@ -288,13 +333,34 @@ function ShipmentRow({
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1 rounded-full bg-violet-600 px-2 py-0.5 text-[11px] font-semibold text-white">
           <Package className="size-3" />
-          Envío consolidado · {total} venta(s)
+          {head.shipmentFolio ? (
+            <>
+              <span className="font-mono">{head.shipmentFolio}</span> · {total}{' '}
+              {total === 1 ? 'venta' : 'ventas'}
+            </>
+          ) : (
+            <>Envío consolidado · {total} venta(s)</>
+          )}
         </span>
-        <span
-          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_CLASS[head.status] ?? ''}`}
-        >
-          {DELIVERY_STATUS_LABELS[head.status] ?? head.statusLabel}
-        </span>
+        {inCapture ? (
+          <span
+            className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800"
+            title="Todavía se le pueden agregar ventas; Almacén lo surte cuando se termine"
+          >
+            En captura
+          </span>
+        ) : (
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_CLASS[head.status] ?? ''}`}
+          >
+            {DELIVERY_STATUS_LABELS[head.status] ?? head.statusLabel}
+          </span>
+        )}
+        {head.shipmentNoTicket && (
+          <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+            Sin ticket y sin nota
+          </span>
+        )}
         <span className="ml-auto text-muted-foreground">
           {units} pza(s)
           {members.length < total ? ` (${members.length} de ${total} ventas en esta lista)` : ''}
@@ -340,9 +406,31 @@ function ShipmentRow({
       {head.warehouseNotes && (
         <p className="mt-1 text-muted-foreground">Almacén: {head.warehouseNotes}</p>
       )}
-      <p className="mt-1 text-[11px] text-muted-foreground">
-        {lastStep} · capturó {head.requestedByName}
-      </p>
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        <p className="min-w-0 flex-1 text-[11px] text-muted-foreground">
+          {lastStep} · capturó {head.requestedByName}
+          {inCapture &&
+            ' · Almacén lo recibe cuando lo termines (si se queda así, se termina solo a los 30 minutos)'}
+        </p>
+        {inCapture && head.shipmentId && (
+          <Button
+            type="button"
+            size="sm"
+            className="h-7 gap-1 bg-violet-600 text-xs hover:bg-violet-700"
+            disabled={finishingId === head.shipmentId}
+            onClick={() =>
+              onFinish(head.shipmentId as string, head.shipmentFolio ?? '')
+            }
+          >
+            {finishingId === head.shipmentId ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <PackageCheck className="size-3.5" />
+            )}
+            Terminar envío
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

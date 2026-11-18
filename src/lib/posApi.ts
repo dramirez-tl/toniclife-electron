@@ -12,11 +12,14 @@ import {
 } from '@/lib/pickupOrders';
 import type {
   CreateSaleDeliveryInput,
+  CreateShipmentInput,
   CustomerAddress,
   CustomerAddressInput,
   CustomerContact,
   PosDelivery,
   PosDeliveryList,
+  PosShipment,
+  UpdateShipmentInput,
 } from '@/types/deliveries';
 import type {
   PickupOrderDetail,
@@ -571,6 +574,58 @@ class PosApi {
       `/pos/deliveries/for-sale/${saleId}`,
       input,
     );
+    return data;
+  }
+
+  // --------------------------------------------------------------------------
+  // ENVÍOS con folio (API mig 211): un paquete, un destino, una o varias ventas
+  // --------------------------------------------------------------------------
+
+  /** Envíos a los que todavía se les puede sumar una venta: los que están en
+   *  captura y los terminados hace poco que Almacén no ha surtido. */
+  async getShipments(params: {
+    branchId: string;
+    scope?: 'addable' | 'open';
+    mine?: boolean;
+    search?: string;
+  }): Promise<PosShipment[]> {
+    const { data } = await api.get<{ data: PosShipment[] }>('/pos/shipments', {
+      params: {
+        branchId: params.branchId,
+        scope: params.scope,
+        ...(params.mine ? { mine: '1' } : {}),
+        ...(params.search?.trim() ? { search: params.search.trim() } : {}),
+      },
+    });
+    return Array.isArray(data?.data) ? data.data : [];
+  }
+
+  /** Abre el envío con su destino (nace en captura y sin ventas). */
+  async createShipment(input: CreateShipmentInput): Promise<PosShipment> {
+    const { data } = await api.post<PosShipment>('/pos/shipments', input);
+    return data;
+  }
+
+  async getShipment(id: string): Promise<PosShipment> {
+    const { data } = await api.get<PosShipment>(`/pos/shipments/${id}`);
+    return data;
+  }
+
+  /** Corrige quién recibe, el domicilio o las notas; baja a sus ventas pendientes. */
+  async updateShipment(id: string, input: UpdateShipmentInput): Promise<PosShipment> {
+    const { data } = await api.patch<PosShipment>(`/pos/shipments/${id}`, input);
+    return data;
+  }
+
+  /** Termina la captura: Almacén ya lo puede surtir (un solo aviso por envío). */
+  async closeShipment(id: string): Promise<PosShipment> {
+    const { data } = await api.post<PosShipment>(`/pos/shipments/${id}/close`, {});
+    return data;
+  }
+
+  /** Descarta un envío en captura que no tiene ventas. */
+  async discardShipment(id: string): Promise<PosShipment> {
+    const { data } = await api.post<PosShipment>(`/pos/shipments/${id}/discard`, {});
     return data;
   }
 

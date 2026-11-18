@@ -15,6 +15,7 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { posApi } from '@/lib/posApi';
 import { isTransientApiError } from '@/lib/api';
+import { isShipmentRejectionMessage } from '@/lib/shipments';
 import { PosSaleStatus } from '@/types/pos';
 import {
   useSalesOutboxStore,
@@ -162,6 +163,31 @@ async function syncOne(q: QueuedSale): Promise<boolean> {
           return false;
         }
       }
+    }
+
+    // ENVÍO con folio (API mig 211): la venta se guardó sin conexión para sumarse a un
+    // envío que, al sincronizar, ya no recibe ventas (Almacén lo tiene listo o enviado, o se
+    // descartó). El cliente ya pagó: la venta no se queda atorada; en el siguiente intento
+    // se registra como entrega APARTE al mismo domicilio (sus datos ya van en la venta).
+    if (
+      (q.stage === 'create' || !q.saleId) &&
+      status === 400 &&
+      q.createInput.delivery?.shipmentKey &&
+      isShipmentRejectionMessage(msg)
+    ) {
+      mark({
+        createInput: {
+          ...q.createInput,
+          delivery: { ...q.createInput.delivery, shipmentKey: undefined },
+        },
+        attempts: q.attempts + 1,
+        lastError: `${msg} Se registra como entrega aparte al mismo domicilio.`,
+      });
+      toast.warning(
+        `La venta guardada ${q.provisionalNumber} ya no entró a su envío (${msg}). Se registrará como entrega aparte al mismo domicilio: avisa a Almacén.`,
+        { duration: 15000 },
+      );
+      return true;
     }
 
     mark({ attempts: q.attempts + 1, lastError: msg, needsAttention: true });

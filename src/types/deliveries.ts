@@ -48,11 +48,105 @@ export interface DeliveryDraft extends CreateSaleDeliveryInput {
   customerId: string;
   /** Domicilio en una línea para mostrar en el carrito. */
   addressText: string;
-  /** Envío consolidado: varios distribuidores, un solo paquete. */
+  /** Un envío sirve para varios distribuidores (un paquete, varias ventas):
+   *  el borrador no depende del cliente asignado. */
   consolidated?: boolean;
-  /** Ventas ya cobradas ligadas a este envío consolidado (folios). */
+  /** Ventas ya cobradas ligadas a este envío (folios). */
   shipmentSales?: string[];
+  /** ENVÍO con folio en el servidor (API mig 211): Call Center lo abre al
+   *  confirmar a dónde va el pedido y cualquier caja le suma ventas. */
+  shipmentId?: string;
+  shipmentFolio?: string;
+  shipmentStatus?: PosShipmentStatus;
+  /** La caja se SUMÓ a un envío que ya existía (lo eligió en el buscador): no
+   *  es suyo, así que nunca lo termina ni lo descarta sola. */
+  shipmentJoined?: boolean;
+  /** Quién abrió el envío (para decirlo cuando la caja se sumó a uno ajeno). */
+  shipmentOpenedByName?: string;
+  /** Enviar sin ticket y sin nota dentro del paquete. */
+  noTicket?: boolean;
 }
+
+/** Estado del envío: en captura, terminado (Almacén lo surte) o descartado. */
+export type PosShipmentStatus = 'open' | 'closed' | 'cancelled';
+
+/** Una venta dentro del envío (ShipmentSaleDto del API). */
+export interface PosShipmentSale {
+  deliveryId: string;
+  saleId: string;
+  saleNumber: string;
+  saleStatus: string;
+  deliveryStatus: PosDeliveryStatus;
+  customerNumber: string | null;
+  customerName: string | null;
+  total: number;
+  units: number;
+}
+
+/** Envío a domicilio con folio (ShipmentDto del API, mig 211). */
+export interface PosShipment {
+  id: string;
+  /** Clave que viaja en cada venta del envío (delivery.shipmentKey). */
+  shipmentKey: string;
+  /** ENV-2026-000123 */
+  folio: string;
+  status: PosShipmentStatus;
+  statusLabel: string;
+  stage: 'open' | 'to_pack' | 'ready' | 'shipped' | 'delivered' | 'cancelled';
+  stageLabel: string;
+  /** ¿Todavía se le puede sumar una venta? */
+  canAddSales: boolean;
+  fulfillBranchId: string;
+  fulfillBranchCode: string;
+  fulfillBranchName: string;
+  recipientName: string;
+  recipientPhone: string | null;
+  street: string | null;
+  extNumber: string | null;
+  intNumber: string | null;
+  neighborhood: string | null;
+  city: string | null;
+  state: string | null;
+  zipCode: string | null;
+  countryId: string | null;
+  reference: string | null;
+  addressText: string;
+  notes: string | null;
+  noTicket: boolean;
+  openedById: string;
+  openedByName: string;
+  openedAt: string;
+  closedAt: string | null;
+  closedHow: 'agent' | 'warehouse' | 'auto' | null;
+  changedAfterCloseAt: string | null;
+  /** Ventas vivas (sin las canceladas) y sus piezas. */
+  salesCount: number;
+  unitsTotal: number;
+  sales: PosShipmentSale[];
+}
+
+/** POST /pos/shipments: abre el envío con su destino. */
+export interface CreateShipmentInput {
+  fulfillBranchId: string;
+  recipientName: string;
+  recipientPhone?: string;
+  /** Dirección guardada a copiar, de cualquier distribuidor. */
+  addressId?: string;
+  street?: string;
+  extNumber?: string;
+  intNumber?: string;
+  neighborhood?: string;
+  city?: string;
+  state?: string;
+  zipCode?: string;
+  countryId?: string;
+  reference?: string;
+  notes?: string;
+  noTicket?: boolean;
+}
+
+/** PATCH /pos/shipments/:id: corrige el destino o las notas. */
+export type UpdateShipmentInput = Partial<Omit<CreateShipmentInput, 'fulfillBranchId'>>;
 
 /** Dirección guardada del cliente (AddressResponseDto del API). */
 export interface CustomerAddress {
@@ -109,6 +203,11 @@ export interface SaleDeliverySummary {
   carrier: string | null;
   trackingNumber: string | null;
   requestedAt: string;
+  /** Folio del envío en el que va la venta (API mig 211); null o ausente si es
+   *  una entrega suelta o el servidor es anterior. */
+  shipmentFolio?: string | null;
+  /** open = el envío sigue en captura (Almacén aún no lo surte). */
+  shipmentStatus?: PosShipmentStatus | null;
 }
 
 /** Fila de GET /pos/deliveries (DeliveryDto del API, recortado a lo que usa el POS). */
@@ -144,9 +243,15 @@ export interface PosDelivery {
   cancelReason: string | null;
   itemsCount: number;
   itemsUnits: number;
-  /** Clave del envío; varias entregas con la misma = envío consolidado. */
+  /** Clave del envío; varias entregas con la misma = un solo paquete. */
   shipmentKey?: string;
   shipmentSize?: number;
+  /** Envío con folio (API mig 211); null en entregas anteriores. */
+  shipmentId?: string | null;
+  shipmentFolio?: string | null;
+  shipmentStatus?: PosShipmentStatus | null;
+  shipmentNoTicket?: boolean;
+  shipmentChangedAfterCloseAt?: string | null;
 }
 
 export interface PosDeliveryList {

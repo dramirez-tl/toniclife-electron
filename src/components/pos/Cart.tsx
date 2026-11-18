@@ -21,6 +21,8 @@ import {
   Sparkles,
   Gift,
   FileText,
+  PackageCheck,
+  PackagePlus,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -31,6 +33,14 @@ import { posApi } from '@/lib/posApi';
 import { formatIncludes, isKitLikeType } from '@/lib/kitComponents';
 import { eventLine } from '@/lib/eventInfo';
 import { seasonalLineLabel } from '@/lib/seasonalReceipt';
+import {
+  checkoutVerb,
+  deliveryPanelActions,
+  deliveryPanelTooltip,
+  deliveryPlaceText,
+  shipmentSalesCountText,
+} from '@/lib/shipments';
+import type { DeliveryDraft } from '@/types/deliveries';
 import { useMembershipBag } from '@/hooks/useMembership';
 import { CustomerSelector } from './CustomerSelector';
 import { PosPointsBar } from './PosPointsBar';
@@ -50,20 +60,22 @@ interface CartProps {
   /** Tipo de venta elegido: true = entrega a domicilio. */
   deliveryMode?: boolean;
   onDeliveryModeChange?: (deliveryMode: boolean) => void;
-  /** Envío consolidado: varios distribuidores, un solo paquete. */
-  consolidated?: boolean;
-  onConsolidatedChange?: (consolidated: boolean) => void;
-  /** Entrega a domicilio confirmada para esta venta (null = sin confirmar). */
-  delivery?: {
-    recipientName: string;
-    recipientPhone?: string;
-    addressText: string;
-    consolidated?: boolean;
-    shipmentSales?: string[];
-  } | null;
+  /** Entrega a domicilio confirmada para esta venta (null = sin confirmar).
+   *  Con `shipmentFolio` es un ENVÍO con folio: un destino para una o varias
+   *  ventas (una por distribuidor); con `shipmentJoined` la caja se sumó a uno
+   *  que abrió otra agente. */
+  delivery?: DeliveryDraft | null;
   /** Abre el diálogo de entrega a domicilio (confirmar datos y domicilio). */
   onDelivery?: () => void;
+  /** Quita la entrega del carrito (el envío propio sin ventas se descarta; el
+   *  ajeno solo se suelta). */
   onDeliveryClear?: () => void;
+  /** Termina el envío: Almacén ya lo puede surtir. */
+  onDeliveryFinish?: () => void;
+  /** Terminando o descartando el envío en el servidor. */
+  deliveryBusy?: boolean;
+  /** Abre el buscador "Agregar a un envío abierto". */
+  onPickShipment?: () => void;
   /** Compras anteriores del distribuidor asignado. */
   onShowPurchases?: () => void;
   /** Sucursal para las campañas de membresía SOLO en modo staff (JWT de
@@ -97,11 +109,12 @@ export function Cart({
   staffMode,
   deliveryMode,
   onDeliveryModeChange,
-  consolidated,
-  onConsolidatedChange,
   delivery,
   onDelivery,
   onDeliveryClear,
+  onDeliveryFinish,
+  deliveryBusy,
+  onPickShipment,
   onShowPurchases,
   membershipBranchId,
   quoteBranchName,
@@ -153,6 +166,9 @@ export function Cart({
 
   const itemCount = cart.items.reduce((sum, it) => sum + it.quantity, 0);
   const fmt = (n: number) => posApi.formatCurrency(n, currencySymbol);
+  // Qué ofrece el recuadro de la entrega: terminar (envío propio con ventas) o
+  // quitar (entrega suelta, envío propio vacío o envío al que la caja se sumó).
+  const deliveryActions = delivery ? deliveryPanelActions(delivery) : null;
   const hasCoupon = !!cart.couponCode && (cart.couponDiscount ?? 0) > 0;
   // Filas del bloque de totales (lib/receiptTotals.ts): misma presentación
   // que el ticket impreso y el detalle de venta. El descuento manual solo
@@ -289,29 +305,27 @@ export function Cart({
               Entrega a domicilio
             </button>
           </div>
-          {deliveryMode && !cart.customerId && !delivery && (
-            <p className="mt-1.5 text-[11px] leading-snug text-violet-800">
-              1) Asigna al distribuidor · 2) confirma su domicilio · 3) agrega productos y cobra.
-              Almacén recibe el pedido al cobrar.
-            </p>
-          )}
-          {deliveryMode && (
-            <label className="mt-1.5 flex cursor-pointer items-center gap-2 text-[11px] text-violet-900">
-              <input
-                type="checkbox"
-                className="size-3.5 accent-violet-600"
-                checked={!!consolidated}
-                disabled={!!delivery}
-                onChange={(e) => onConsolidatedChange?.(e.target.checked)}
-              />
-              Varios distribuidores, un solo envío (pedido consolidado)
-            </label>
-          )}
-          {deliveryMode && consolidated && !delivery && (
-            <p className="mt-1 text-[11px] leading-snug text-violet-800">
-              Asigna al titular del pedido y confirma el domicilio una vez; luego cobra una venta por
-              distribuidor (cada quien con sus puntos). Almacén lo surte como un solo paquete.
-            </p>
+          {deliveryMode && !delivery && (
+            <>
+              {!cart.customerId && (
+                <p className="mt-1.5 text-[11px] leading-snug text-violet-800">
+                  1) Asigna al distribuidor · 2) confirma a dónde va el pedido · 3) agrega
+                  productos y cobra. Al cobrar te pregunto si va otra venta en el mismo envío
+                  (cuando un distribuidor pide por varios).
+                </p>
+              )}
+              {onPickShipment && (
+                <button
+                  type="button"
+                  onClick={onPickShipment}
+                  className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-md border border-violet-200 bg-violet-50 px-2 py-1 text-[11px] font-medium text-violet-900 transition-colors hover:bg-violet-100"
+                  title="El domicilio ya lo confirmó otra venta: suma esta al mismo envío"
+                >
+                  <PackagePlus className="size-3.5" />
+                  Agregar a un envío abierto
+                </button>
+              )}
+            </>
           )}
         </div>
       )}
@@ -329,87 +343,129 @@ export function Cart({
       )}
 
       {/* MODO STAFF con distribuidor asignado: sus compras anteriores y, en
-          entrega a domicilio, el domicilio confirmado (o el botón para
-          confirmarlo). Almacén surte y envía desde el admin. */}
+          entrega a domicilio, a dónde va el pedido (o el botón para
+          confirmarlo). El recuadro ocupa DOS renglones para no quitarle lugar a
+          la lista de productos en pantallas chicas; el detalle completo sale al
+          pasar el cursor. Almacén surte y envía desde el admin. */}
       {staffMode && (cart.customerId || (deliveryMode && delivery)) && (
-        <div className="px-4 py-2 border-b space-y-1.5">
-          <div className="flex items-center gap-2">
-            {onShowPurchases && cart.customerId && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={onShowPurchases}
-                className="h-7 gap-1 text-xs"
-                title="Compras anteriores del distribuidor"
-              >
-                <History className="size-3.5" />
-                Compras
-              </Button>
-            )}
-            {deliveryMode && onDelivery && !delivery && cart.customerId && (
-              <Button
-                type="button"
-                size="sm"
-                onClick={onDelivery}
-                className="h-7 flex-1 gap-1 bg-violet-600 text-xs hover:bg-violet-700"
-                title="Confirmar quién recibe, teléfono y domicilio"
-              >
-                <Truck className="size-3.5" />
-                Confirmar domicilio de entrega
-              </Button>
-            )}
-          </div>
-          {deliveryMode && delivery && (
-            <div className="flex items-start gap-2 rounded-md border border-violet-200 bg-violet-50 px-2 py-1.5 text-[11px] text-violet-900">
-              <Truck className="mt-0.5 size-3.5 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <p className="font-semibold">
-                  {delivery.consolidated ? 'Envío consolidado' : 'Entrega a domicilio'} · recibe{' '}
-                  {delivery.recipientName}
-                  {delivery.recipientPhone ? ` · ${delivery.recipientPhone}` : ''}
+        <div className="px-4 py-1.5 border-b">
+          {deliveryMode && delivery ? (
+            <div
+              className="rounded-md border border-violet-200 bg-violet-50 px-2 py-1 text-[11px] text-violet-900"
+              title={deliveryPanelTooltip(delivery)}
+            >
+              <div className="flex items-center gap-1">
+                <Truck className="size-3.5 shrink-0" />
+                <p className="min-w-0 flex-1 truncate font-semibold">
+                  {delivery.shipmentFolio ? (
+                    <>
+                      <span className="font-mono">{delivery.shipmentFolio}</span>
+                      {delivery.shipmentStatus === 'closed' ? ' (terminado)' : ''}
+                    </>
+                  ) : (
+                    'Entrega a domicilio'
+                  )}{' '}
+                  · recibe {delivery.recipientName}
                 </p>
-                <p className="truncate" title={delivery.addressText}>
-                  {delivery.addressText}
-                </p>
-                {delivery.consolidated && (
-                  <p className="mt-0.5 font-medium">
-                    {(delivery.shipmentSales?.length ?? 0) === 0
-                      ? 'Sin ventas aún: asigna al primer distribuidor y cobra.'
-                      : `${delivery.shipmentSales!.length} venta(s) en el paquete: ${delivery.shipmentSales!.join(', ')}. Asigna al siguiente o cierra el envío.`}
-                  </p>
+                {onShowPurchases && cart.customerId && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={onShowPurchases}
+                    className="size-6 shrink-0"
+                    title="Compras anteriores del distribuidor"
+                  >
+                    <History className="size-3.5" />
+                  </Button>
+                )}
+                {onDelivery && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={onDelivery}
+                    disabled={deliveryBusy || !cart.customerId}
+                    className="size-6 shrink-0"
+                    title={
+                      cart.customerId
+                        ? 'Cambiar destinatario o domicilio'
+                        : 'Asigna al distribuidor para corregir el destino'
+                    }
+                  >
+                    <Pencil className="size-3.5" />
+                  </Button>
+                )}
+                {onDeliveryClear && deliveryActions?.canRemove && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={onDeliveryClear}
+                    disabled={deliveryBusy}
+                    className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+                    title={deliveryActions.removeTitle}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
                 )}
               </div>
-              {onDelivery && (
+              <div className="flex items-center gap-1.5">
+                <p className="min-w-0 flex-1 truncate">{deliveryPlaceText(delivery)}</p>
+                {/* Cuántas ventas lleva: aparte del lugar, para que nunca se corte. */}
+                {shipmentSalesCountText(delivery) && (
+                  <span className="shrink-0 font-medium">
+                    · {shipmentSalesCountText(delivery)}
+                  </span>
+                )}
+                {delivery.noTicket && (
+                  <span
+                    className="shrink-0 rounded-full bg-red-100 px-1.5 font-semibold text-red-700"
+                    title="Enviar sin ticket y sin nota dentro del paquete"
+                  >
+                    Sin ticket
+                  </span>
+                )}
+                {onDeliveryFinish && deliveryActions?.canFinish && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={onDeliveryFinish}
+                    disabled={deliveryBusy}
+                    className="h-5 shrink-0 gap-1 bg-violet-600 px-1.5 text-[11px] hover:bg-violet-700"
+                    title="Ya no va otra venta: Almacén recibe el envío completo"
+                  >
+                    <PackageCheck className="size-3" />
+                    Terminar envío
+                  </Button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              {onShowPurchases && cart.customerId && (
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={onDelivery}
-                  className="size-6 shrink-0"
-                  title="Cambiar destinatario o domicilio"
+                  variant="outline"
+                  size="sm"
+                  onClick={onShowPurchases}
+                  className="h-7 gap-1 text-xs"
+                  title="Compras anteriores del distribuidor"
                 >
-                  <Pencil className="size-3.5" />
+                  <History className="size-3.5" />
+                  Compras
                 </Button>
               )}
-              {onDeliveryClear && (
+              {deliveryMode && onDelivery && cart.customerId && (
                 <Button
                   type="button"
-                  variant={delivery.consolidated ? 'outline' : 'ghost'}
-                  size={delivery.consolidated ? 'sm' : 'icon'}
-                  onClick={onDeliveryClear}
-                  className={
-                    delivery.consolidated
-                      ? 'h-6 shrink-0 px-2 text-[11px]'
-                      : 'size-6 shrink-0 text-muted-foreground hover:text-destructive'
-                  }
-                  title={
-                    delivery.consolidated
-                      ? 'Cerrar el envío consolidado (las ventas ya cobradas quedan en él)'
-                      : 'Quitar la entrega (venta de mostrador)'
-                  }
+                  size="sm"
+                  onClick={onDelivery}
+                  className="h-7 flex-1 gap-1 bg-violet-600 text-xs hover:bg-violet-700"
+                  title="Confirmar quién recibe, teléfono y domicilio"
                 >
-                  {delivery.consolidated ? 'Cerrar envío' : <X className="size-3.5" />}
+                  <Truck className="size-3.5" />
+                  Confirmar domicilio de entrega
                 </Button>
               )}
             </div>
@@ -781,7 +837,7 @@ export function Cart({
         >
           {isProcessing
             ? 'Procesando...'
-            : `${deliveryMode ? (delivery?.consolidated ? 'Cobrar y sumar al envío' : 'Cobrar y enviar a domicilio') : 'Cobrar'} ${cart.items.length > 0 ? fmt(cart.total) : ''}`}
+            : `${checkoutVerb(deliveryMode, delivery)} ${cart.items.length > 0 ? fmt(cart.total) : ''}`}
           {!isProcessing && (
             <span className="text-xs font-normal opacity-80 ml-1">
               {currencyCode}

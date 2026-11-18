@@ -12,9 +12,10 @@ import type { DeliveryDraft } from '@/types/deliveries';
 
 export interface OrderTabSnapshot {
   cart: PosCart;
+  /** Entrega del pedido: una entrega suelta o el ENVÍO con folio que lleva
+   *  abierto (se conserva al cambiar de pestaña). */
   delivery: DeliveryDraft | null;
   deliveryMode: boolean;
-  consolidated: boolean;
 }
 
 export interface OrderTab {

@@ -671,7 +671,20 @@ export function SaleDetailModal({
                   <Truck className="mt-0.5 size-4 shrink-0" />
                   <div className="min-w-0 flex-1">
                     <p className="font-semibold">
-                      Entrega a domicilio · {sale.delivery.statusLabel}
+                      {/* Envío de Call Center (API mig 211): en qué envío va y
+                          si todavía le están sumando ventas. */}
+                      {sale.delivery.shipmentFolio ? (
+                        <>
+                          Envío{' '}
+                          <span className="font-mono">{sale.delivery.shipmentFolio}</span> ·{' '}
+                          {sale.delivery.shipmentStatus === 'open' &&
+                          sale.delivery.status === 'pending'
+                            ? 'En captura'
+                            : sale.delivery.statusLabel}
+                        </>
+                      ) : (
+                        <>Entrega a domicilio · {sale.delivery.statusLabel}</>
+                      )}
                     </p>
                     <p>
                       Recibe {sale.delivery.recipientName}

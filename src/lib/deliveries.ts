@@ -160,12 +160,17 @@ export function draftFromFormValues(
   };
 }
 
-/** Lo que se manda al API (sin los campos de solo-UI). */
+/**
+ * Lo que se manda al API (sin los campos de solo-UI). En un ENVÍO con folio el
+ * destino es el del envío (el servidor lo toma de ahí), así que nunca viaja la
+ * dirección guardada: es de la ficha de UN distribuidor y la siguiente venta
+ * del envío es de otro.
+ */
 export function draftToInput(d: DeliveryDraft): CreateSaleDeliveryInput {
   return {
     recipientName: d.recipientName,
     recipientPhone: d.recipientPhone,
-    addressId: d.addressId,
+    addressId: d.shipmentId ? undefined : d.addressId,
     street: d.street,
     extNumber: d.extNumber,
     intNumber: d.intNumber,

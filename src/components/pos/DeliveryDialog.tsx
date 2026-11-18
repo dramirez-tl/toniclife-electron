@@ -1,15 +1,16 @@
 // DeliveryDialog — Entrega a domicilio de la venta en curso. Call Center
 // confirma por teléfono con el distribuidor quién recibe, el teléfono y el
 // domicilio (una dirección guardada en su ficha, una nueva que se guarda, o
-// una solo para esta venta). El resultado es un borrador que PosScreen manda
-// dentro de POST /pos/sales (delivery) al cobrar; el API lo congela y Almacén
-// lo surte desde el admin. Los domicilios se capturan con el formulario por
-// país (lib/address-forms) y el estado del catálogo del API.
+// una solo para este envío). El resultado es un borrador con el que PosScreen
+// ABRE EL ENVÍO en el servidor (folio ENV-…, API mig 211): las ventas que
+// viajan a ese domicilio, de uno o de varios distribuidores, se le suman al
+// cobrar y Almacén lo surte como un solo paquete. Los domicilios se capturan
+// con el formulario por país (lib/address-forms) y el estado del catálogo del API.
 
 import { useMemo, useState } from 'react';
 import axios from 'axios';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, MapPin, Pencil, Plus, Truck } from 'lucide-react';
+import { Loader2, MapPin, PackagePlus, Pencil, Plus, Truck } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -62,7 +63,16 @@ interface DeliveryDialogProps {
   initial: DeliveryDraft | null;
   /** Folio cuando se agrega la entrega a una venta YA cobrada. */
   saleNumber?: string;
-  onConfirm: (draft: DeliveryDraft) => void | Promise<void>;
+  /** Folio del envío cuando se corrige el destino de uno ya abierto. */
+  shipmentFolio?: string;
+  /** Abre el buscador de envíos abiertos ("este pedido va con otro envío"). */
+  onPickExisting?: () => void;
+  /** `addressChanged: false` = se corrigió un envío sin tocar su domicilio
+   *  (solo quién recibe, teléfono o notas): el domicilio no se vuelve a mandar. */
+  onConfirm: (
+    draft: DeliveryDraft,
+    meta: { addressChanged: boolean },
+  ) => void | Promise<void>;
 }
 
 function initialForm(initial: DeliveryDraft | null): FormValues {
@@ -87,9 +97,15 @@ export function DeliveryDialog({
   branchCountryCode,
   initial,
   saleNumber,
+  shipmentFolio: shipmentFolioProp,
+  onPickExisting,
   onConfirm,
 }: DeliveryDialogProps) {
   const queryClient = useQueryClient();
+  // El diálogo se monta de nuevo en cada apertura: para qué se abrió (corregir
+  // un envío o confirmar un destino nuevo) se fija ahí y no cambia mientras
+  // se cierra (al agregar una venta ya cobrada el envío nace justo al confirmar).
+  const [shipmentFolio] = useState(shipmentFolioProp);
 
   // Destinatario: null = aún no se editó → se usa el dato de la ficha.
   const [recipientName, setRecipientName] = useState<string | null>(
@@ -114,6 +130,26 @@ export function DeliveryDialog({
   );
   const [confirmed, setConfirmed] = useState(false);
   const [saveBlocked, setSaveBlocked] = useState(false);
+  // Enviar sin ticket y sin nota dentro del paquete (lo pide el distribuidor).
+  const [noTicket, setNoTicket] = useState(initial?.noTicket === true);
+  // Mientras PosScreen abre (o corrige) el envío en el servidor.
+  const [submitting, setSubmitting] = useState(false);
+  const submit = async (draft: DeliveryDraft, addressChanged = true) => {
+    setSubmitting(true);
+    try {
+      await onConfirm(draft, { addressChanged });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  // ¿Se eligió o capturó un domicilio en ESTE diálogo? Al corregir un envío sin
+  // tocar su domicilio, el que ya tenía no se vuelve a validar (una dirección
+  // migrada puede venir sin número exterior o colonia).
+  const [addressTouched, setAddressTouched] = useState(false);
+  const choose = (next: Selection) => {
+    setAddressTouched(true);
+    setSelection(next);
+  };
 
   const contactQuery = useQuery({
     queryKey: ['customer-contact', customerId],
@@ -187,7 +223,7 @@ export function DeliveryDialog({
     },
     onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ['customer-addresses', customerId] });
-      setSelection({ kind: 'saved', id: saved.id });
+      choose({ kind: 'saved', id: saved.id });
       setEditing(null);
       toast.success(editing?.id ? 'Domicilio actualizado en la ficha' : 'Domicilio guardado en la ficha');
     },
@@ -195,7 +231,7 @@ export function DeliveryDialog({
       if (axios.isAxiosError(err) && err.response?.status === 403) {
         setSaveBlocked(true);
         toast.error(
-          'Tu cuenta no puede guardar domicilios en la ficha. Puedes usarlo solo para esta venta.',
+          'Tu cuenta no puede guardar domicilios en la ficha. Puedes usarlo solo para este envío.',
         );
         return;
       }
@@ -226,19 +262,19 @@ export function DeliveryDialog({
   };
   const useInline = () => {
     if (!validateForm()) return;
-    setSelection({ kind: 'inline' });
+    choose({ kind: 'inline' });
     setEditing(null);
   };
 
   const handleConfirm = () => {
-    if (!customerId) return;
+    if (!customerId || submitting) return;
     const name = effectiveName.trim();
     if (name.length < 2) {
       toast.error('Captura quién recibe el pedido');
       return;
     }
     if (editing) {
-      toast.error('Guarda el domicilio o elige "Usar solo en esta venta" antes de confirmar');
+      toast.error('Guarda el domicilio o elige "Usar solo en este envío" antes de confirmar');
       return;
     }
     if (!effectiveSelection) {
@@ -255,24 +291,37 @@ export function DeliveryDialog({
       recipientPhone: effectivePhone.trim() || undefined,
       notes: notes.trim() || undefined,
     };
+    const withTicket = (draft: DeliveryDraft): DeliveryDraft => ({
+      ...draft,
+      noTicket,
+    });
+    // Corregir un envío sin tocar el domicilio: viaja el que ya tenía, tal cual.
+    if (shipmentFolio && initial && !addressTouched) {
+      void submit(withTicket({ ...initial, ...base }), false);
+      return;
+    }
     if (effectiveSelection.kind === 'saved') {
       const a = addresses.find((x) => x.id === effectiveSelection.id);
       if (!a) {
         toast.error('La dirección elegida ya no existe; elige otra');
         return;
       }
-      onConfirm(
-        draftFromSavedAddress(a, { ...base, countryName: countryNameFor(a.countryId) }),
+      void submit(
+        withTicket(
+          draftFromSavedAddress(a, { ...base, countryName: countryNameFor(a.countryId) }),
+        ),
       );
       return;
     }
     if (!validateForm()) return;
-    onConfirm(
-      draftFromFormValues(form, stateName, {
-        ...base,
-        countryId,
-        countryName: countryNameFor(countryId),
-      }),
+    void submit(
+      withTicket(
+        draftFromFormValues(form, stateName, {
+          ...base,
+          countryId,
+          countryName: countryNameFor(countryId),
+        }),
+      ),
     );
   };
 
@@ -290,13 +339,25 @@ export function DeliveryDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Truck className="size-5" />
-            Entrega a domicilio{saleNumber ? ` · venta ${saleNumber}` : ''}
+            {shipmentFolio
+              ? `Corregir el destino del envío ${shipmentFolio}`
+              : `Entrega a domicilio${saleNumber ? ` · venta ${saleNumber}` : ''}`}
           </DialogTitle>
           <DialogDescription>
-            {saleNumber ? 'La venta ya está cobrada. ' : ''}
-            Confirma por teléfono con {customerName ?? 'el distribuidor'}
-            {customerNumber ? ` (#${customerNumber})` : ''} quién recibe, el teléfono y el
-            domicilio. Almacén surte y envía el pedido desde la sucursal.
+            {shipmentFolio ? (
+              <>
+                El cambio aplica a todas las ventas del envío que Almacén todavía no surte.
+                Confírmalo por teléfono con {customerName ?? 'el distribuidor'}.
+              </>
+            ) : (
+              <>
+                {saleNumber ? 'La venta ya está cobrada. ' : ''}
+                Confirma por teléfono con {customerName ?? 'el distribuidor'}
+                {customerNumber ? ` (#${customerNumber})` : ''} quién recibe, el teléfono y el
+                domicilio. Si otro distribuidor manda al mismo domicilio, al cobrar podrás
+                agregar su venta a este mismo envío.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
 
@@ -311,6 +372,21 @@ export function DeliveryDialog({
             </div>
           ) : (
             <>
+              {/* ¿Va con un envío que ya está abierto? (otra agente ya confirmó el destino) */}
+              {onPickExisting && !shipmentFolio && (
+                <button
+                  type="button"
+                  onClick={onPickExisting}
+                  className="flex w-full items-center gap-2 rounded-md border border-violet-200 bg-violet-50 px-3 py-2 text-left text-sm text-violet-900 transition-colors hover:bg-violet-100"
+                >
+                  <PackagePlus className="size-4 shrink-0" />
+                  <span>
+                    <span className="font-medium">¿Este pedido va con un envío que ya está abierto?</span>{' '}
+                    Agrégalo a ese envío en vez de capturar otra vez el domicilio.
+                  </span>
+                </button>
+              )}
+
               {/* Destinatario */}
               <section className="grid grid-cols-2 gap-3">
                 <div className="col-span-2 sm:col-span-1">
@@ -366,11 +442,11 @@ export function DeliveryDialog({
                         role="radio"
                         aria-checked={active}
                         tabIndex={0}
-                        onClick={() => setSelection({ kind: 'saved', id: a.id })}
+                        onClick={() => choose({ kind: 'saved', id: a.id })}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            setSelection({ kind: 'saved', id: a.id });
+                            choose({ kind: 'saved', id: a.id });
                           }
                         }}
                         className={`flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm transition-colors ${
@@ -423,7 +499,11 @@ export function DeliveryDialog({
                   <div className="flex items-start gap-2 rounded-md border border-primary bg-primary/5 p-2 text-sm">
                     <MapPin className="mt-0.5 size-4 shrink-0 text-primary" />
                     <div className="min-w-0 flex-1">
-                      <p className="font-medium">Solo para esta venta (no se guarda en la ficha)</p>
+                      <p className="font-medium">
+                        {shipmentFolio
+                          ? 'Domicilio actual del envío'
+                          : 'Solo para este envío (no se guarda en la ficha)'}
+                      </p>
                       <p className="text-xs text-muted-foreground">
                         {buildAddressText({ ...form, state: stateName })}
                       </p>
@@ -501,7 +581,7 @@ export function DeliveryDialog({
                         </Button>
                       )}
                       <Button type="button" variant="outline" size="sm" onClick={useInline}>
-                        Usar solo en esta venta
+                        Usar solo en este envío
                       </Button>
                       <Button
                         type="button"
@@ -529,6 +609,16 @@ export function DeliveryDialog({
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Horario de entrega, dejar con el vecino, etc."
                 />
+                <label className="mt-2 flex cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={noTicket}
+                    onCheckedChange={(v) => setNoTicket(v === true)}
+                  />
+                  <span>
+                    Enviar <span className="font-medium">sin ticket y sin nota</span> dentro del
+                    paquete
+                  </span>
+                </label>
               </section>
 
               <label className="flex cursor-pointer items-start gap-2 rounded-md bg-muted/40 p-3 text-sm">
@@ -547,12 +637,16 @@ export function DeliveryDialog({
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" onClick={onClose} disabled={submitting}>
             Cancelar
           </Button>
-          <Button type="button" onClick={handleConfirm} disabled={!customerId || loading}>
-            <Truck className="size-4" />
-            Confirmar entrega
+          <Button
+            type="button"
+            onClick={handleConfirm}
+            disabled={!customerId || loading || submitting}
+          >
+            {submitting ? <Loader2 className="size-4 animate-spin" /> : <Truck className="size-4" />}
+            {shipmentFolio ? 'Guardar el destino' : 'Confirmar entrega'}
           </Button>
         </DialogFooter>
       </DialogContent>

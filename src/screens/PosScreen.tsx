@@ -46,7 +46,27 @@ import { DeliveriesSheet } from '@/components/pos/DeliveriesSheet';
 import { CustomerPurchasesSheet } from '@/components/pos/CustomerPurchasesSheet';
 import { StaffAvatar, StaffPhotoDialog } from '@/components/pos/StaffAvatar';
 import { draftToInput } from '@/lib/deliveries';
-import type { DeliveryDraft } from '@/types/deliveries';
+import {
+  draftToShipmentInput,
+  draftToShipmentUpdate,
+  hasQueuedSale,
+  isShipmentDraft,
+  isShipmentsUnavailable,
+  isShipmentsUnavailableUnexpected,
+  replaceShipmentSale,
+  shipmentAskKind,
+  shipmentCountsText,
+  shipmentLeaveAction,
+  shipmentToDraft,
+  tabCloseQuestion,
+  withShipmentSale,
+} from '@/lib/shipments';
+import type { DeliveryDraft, PosShipment } from '@/types/deliveries';
+import { ShipmentPickerDialog } from '@/components/pos/ShipmentPickerDialog';
+import {
+  ShipmentNextDialog,
+  type ShipmentAsk,
+} from '@/components/pos/ShipmentNextDialog';
 import { CurrentPromotionsModal } from '@/components/pos/CurrentPromotionsModal';
 import { PaymentModal } from '@/components/pos/PaymentModal';
 import { RecentSales, type SalesRange } from '@/components/pos/RecentSales';
@@ -373,6 +393,13 @@ export function PosScreen({
   // Cada apertura remonta el diálogo (key) para que arranque con el borrador
   // vigente y la ficha fresca del cliente.
   const [deliveryOpenSeq, setDeliveryOpenSeq] = useState(0);
+  // ENVÍO con folio (API mig 211, POS 2.4.0): confirmar el domicilio ABRE el
+  // envío en el servidor; al cobrar, la caja pregunta si va otra venta en el
+  // mismo envío (cuando un distribuidor pide por varios) y, si no, lo termina
+  // para que Almacén lo surta. Otro pedido se le suma desde el buscador.
+  const [shipmentPickerOpen, setShipmentPickerOpen] = useState(false);
+  const [shipmentAsk, setShipmentAsk] = useState<ShipmentAsk | null>(null);
+  const [shipmentBusy, setShipmentBusy] = useState(false);
   const [purchasesOpen, setPurchasesOpen] = useState(false);
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
   // Visor (solo ver) de la foto de quien opera en modo staff.
@@ -397,20 +424,133 @@ export function PosScreen({
   const outboxCount = useSalesOutboxStore((s) => s.items.length);
   useEffect(() => {
     const stop = startOutboxSync();
-    const off = onOutboxSynced(() => {
+    const off = onOutboxSynced((q, saleNumber) => {
       void queryClient.invalidateQueries({ queryKey: posKeys.all });
+      // La venta guardada sin conexión ya tiene folio: su envío deja de
+      // mostrar el provisional (PROV-…).
+      // Si terminó como entrega aparte es porque su envío ya no recibe ventas
+      // (Almacén lo tiene listo o enviado, o se descartó): el envío sale del
+      // carrito; la cola ya avisó de la venta.
+      const inShipment = !!q.createInput.delivery?.shipmentKey;
+      setDelivery((d) => {
+        if (!d) return d;
+        if (inShipment) return replaceShipmentSale(d, q.provisionalNumber, saleNumber);
+        return (d.shipmentSales ?? []).includes(q.provisionalNumber) ? null : d;
+      });
+      void queryClient.invalidateQueries({ queryKey: ['pos-shipments'] });
+      void queryClient.invalidateQueries({ queryKey: ['pos-deliveries'] });
     });
     return () => {
       off();
       stop();
     };
   }, [queryClient]);
-  // El borrador aplica al cliente para el que se confirmó; en envío
-  // consolidado aplica a cualquier distribuidor (un paquete, varias ventas).
+  // El borrador aplica al cliente para el que se confirmó; un ENVÍO aplica a
+  // cualquier distribuidor (un paquete, varias ventas).
   const activeDelivery =
     delivery && (delivery.consolidated || delivery.customerId === cart.customerId)
       ? delivery
       : null;
+
+  const refreshShipmentLists = () => {
+    void queryClient.invalidateQueries({ queryKey: ['pos-shipments'] });
+    void queryClient.invalidateQueries({ queryKey: ['pos-deliveries'] });
+    // El detalle de venta abierto dice en qué va su envío.
+    void queryClient.invalidateQueries({ queryKey: [...posKeys.all, 'sale'] });
+  };
+  const askAboutShipment = (draft: DeliveryDraft, saleNumber: string) => {
+    if (!isShipmentDraft(draft)) return;
+    setShipmentAsk({
+      shipmentId: draft.shipmentId,
+      folio: draft.shipmentFolio,
+      recipientName: draft.recipientName,
+      addressText: draft.addressText,
+      saleNumber,
+      sales: draft.shipmentSales ?? [],
+      noTicket: draft.noTicket,
+      kind: shipmentAskKind(draft),
+      openedByName: draft.shipmentJoined ? draft.shipmentOpenedByName : undefined,
+    });
+  };
+  /** Cómo quedó el envío en el servidor (null si no se pudo consultar). */
+  const shipmentStatusNow = (shipmentId: string) =>
+    posApi
+      .getShipment(shipmentId)
+      .then((sh) => sh.status)
+      .catch(() => null);
+  /** Termina el envío (Almacén ya lo puede surtir). true = ya no está en
+   *  captura (quedó terminado, o ya lo estaba, o se descartó): sale del carrito. */
+  const finishShipment = async (draft: DeliveryDraft): Promise<boolean> => {
+    if (!isShipmentDraft(draft)) return false;
+    if (draft.shipmentStatus === 'closed') return true;
+    setShipmentBusy(true);
+    try {
+      const closed = await posApi.closeShipment(draft.shipmentId);
+      toast.success(
+        `Envío ${closed.folio} terminado con ${shipmentCountsText(closed.salesCount, closed.unitsTotal)}: Almacén ya lo puede surtir.`,
+        { duration: 6000 },
+      );
+      refreshShipmentLists();
+      return true;
+    } catch (err) {
+      // ¿Ya no estaba en captura? (lo terminó otra persona, o se descartó)
+      const status = await shipmentStatusNow(draft.shipmentId);
+      if (status === 'closed' || status === 'cancelled') {
+        toast.info(
+          status === 'closed'
+            ? `El envío ${draft.shipmentFolio} ya estaba terminado.`
+            : `El envío ${draft.shipmentFolio} se descartó: ya no recibe ventas.`,
+        );
+        refreshShipmentLists();
+        return true;
+      }
+      toast.error(
+        hasQueuedSale(draft)
+          ? `El envío ${draft.shipmentFolio} tiene una venta guardada sin conexión que todavía no llega al servidor. En cuanto se envíe podrás terminarlo; si no, se termina solo a los 30 minutos sin movimiento.`
+          : getApiErrorMessage(err, 'No se pudo terminar el envío'),
+        { duration: 8000 },
+      );
+      return false;
+    } finally {
+      setShipmentBusy(false);
+    }
+  };
+  /** La caja deja un envío (vuelve a mostrador, cierra el pedido, sale del modo
+   *  staff). Solo actúa sobre el que ESTA caja abrió: con ventas se termina
+   *  para que Almacén lo surta; vacío se descarta. Uno al que se sumó (lo
+   *  abrió otra agente) no se toca. */
+  const leaveShipment = async (
+    draft: DeliveryDraft | null | undefined,
+  ): Promise<void> => {
+    const action = shipmentLeaveAction(draft);
+    if (action === 'none' || !isShipmentDraft(draft)) return;
+    try {
+      if (action === 'close') {
+        const closed = await posApi.closeShipment(draft.shipmentId);
+        toast.info(
+          `Envío ${closed.folio} terminado con ${shipmentCountsText(closed.salesCount, closed.unitsTotal)}: Almacén ya lo puede surtir.`,
+          { duration: 6000 },
+        );
+      } else {
+        await posApi.discardShipment(draft.shipmentId);
+      }
+      refreshShipmentLists();
+    } catch (err) {
+      // Un envío vacío que no se pudo descartar lo descarta el servidor.
+      if (action !== 'close') return;
+      // Si ya no estaba en captura no hay nada que avisar.
+      const status = await shipmentStatusNow(draft.shipmentId);
+      if (status === 'closed' || status === 'cancelled') return;
+      const reason = getApiErrorMessage(err, 'el servidor no respondió').replace(
+        /[.\s]+$/,
+        '',
+      );
+      toast.warning(
+        `El envío ${draft.shipmentFolio} no se pudo terminar desde aquí (${reason}). Con ventas cobradas se termina solo a los 30 minutos sin movimiento.`,
+        { duration: 8000 },
+      );
+    }
+  };
 
   // MODO STAFF (call center / corporativo con SU cuenta): si hay sesión staff
   // con sucursal elegida, TODO el POS opera con esa sucursal (catálogo,
@@ -425,8 +565,6 @@ export function PosScreen({
   // Tipo de venta en MODO STAFF: "Entrega a domicilio" (Call Center) vs
   // mostrador. Solo vive con la sesión staff; fuera de ella no existe.
   const [deliveryMode, setDeliveryMode] = useState(false);
-  // Envío consolidado: varios distribuidores, un solo paquete (mig 162).
-  const [consolidated, setConsolidated] = useState(false);
   const deliveryModeActive = staffActive && deliveryMode;
   // Al asignar un distribuidor con el modo entrega activo se abre solo el
   // diálogo del domicilio (el paso que no era intuitivo).
@@ -436,8 +574,8 @@ export function PosScreen({
     prevDeliveryCustomerRef.current = cart.customerId;
     if (!deliveryModeActive || !cart.customerId || cart.customerId === prev) return;
     if (delivery && delivery.customerId === cart.customerId) return;
-    // Envío consolidado ya confirmado: el domicilio sirve para todos los
-    // distribuidores del paquete; no se vuelve a pedir.
+    // Envío ya abierto: el domicilio sirve para todos los distribuidores del
+    // paquete; no se vuelve a pedir.
     if (delivery?.consolidated) return;
     setDeliveryOpenSeq((n) => n + 1);
     setDeliveryOpen(true);
@@ -446,7 +584,7 @@ export function PosScreen({
   // PESTAÑAS DE PEDIDOS: Call Center atiende varias llamadas a la vez y el
   // mostrador atiende a varios clientes (26-oct-2026: para todas las
   // sucursales, no solo en modo staff). La pestaña activa vive en el store
-  // del carrito + delivery / deliveryMode / consolidated de arriba; las demás
+  // del carrito + delivery / deliveryMode de arriba; las demás
   // se estacionan como snapshot en usePosOrderTabs y se restauran al volver.
   const orderTabs = usePosOrderTabs((s) => s.tabs);
   const activeTabId = usePosOrderTabs((s) => s.activeId);
@@ -454,7 +592,6 @@ export function PosScreen({
     cart: usePosCartStore.getState().cart,
     delivery,
     deliveryMode,
-    consolidated,
   });
   const restoreSnapshot = (s: OrderTabSnapshot | null) => {
     // El diálogo del domicilio no debe abrirse solo por cambiar de pestaña.
@@ -463,7 +600,6 @@ export function PosScreen({
     else clearCart();
     setDelivery(s?.delivery ?? null);
     setDeliveryMode(s?.deliveryMode ?? false);
-    setConsolidated(s?.consolidated ?? false);
     saleAttemptRef.current = null;
   };
   const handleOpenTab = () => {
@@ -485,15 +621,19 @@ export function PosScreen({
     if (
       (units > 0 || snap?.delivery) &&
       !window.confirm(
-        `Este pedido tiene ${units} pieza(s)${snap?.delivery ? ' y una entrega a domicilio confirmada' : ''}${
-          snap?.cart.customerName ? ` (${snap.cart.customerName})` : ''
-        }. ¿Cerrarlo y descartarlo?`,
+        tabCloseQuestion({
+          units,
+          customerName: snap?.cart.customerName,
+          delivery: snap?.delivery,
+        }),
       )
     ) {
       return;
     }
     const restore = usePosOrderTabs.getState().closeTab(id);
     if (restore !== undefined) restoreSnapshot(restore);
+    // El envío de ese pedido no se queda en el aire.
+    void leaveShipment(snap?.delivery);
   };
   // Al entrar o salir del modo staff (botón, inactividad o invalidación de la
   // terminal) cambia quién opera y con qué sucursal: las pestañas
@@ -557,7 +697,8 @@ export function PosScreen({
     usePosOrderTabs.getState().reset();
     setDelivery(null);
     setDeliveryMode(false);
-    setConsolidated(false);
+    setShipmentAsk(null);
+    setShipmentPickerOpen(false);
     const today = todayLocal(branch.timezone);
     setSalesRange({ from: today, to: today });
     setSalesTerminal(ALL_TERMINALS);
@@ -960,15 +1101,17 @@ export function PosScreen({
       // Liberar el intento para que la próxima venta genere su propia clave.
       // La entrega a domicilio ya viajó con la venta.
       saleAttemptRef.current = null;
+      // Envío de esta venta: se pregunta si va otra venta en él cuando ya se
+      // cerró el cobro (más abajo), para no encimar dos ventanas.
+      let askAfterCharge: DeliveryDraft | null = null;
       if (activeDelivery) {
-        if (activeDelivery.consolidated) {
-          // El envío sigue abierto para el siguiente distribuidor.
-          const sales = [...(activeDelivery.shipmentSales ?? []), result.saleNumber];
-          setDelivery({ ...activeDelivery, shipmentSales: sales });
-          toast.info(
-            `Venta ${result.saleNumber} sumada al envío consolidado para ${activeDelivery.recipientName} (${sales.length} venta(s)). Asigna al siguiente distribuidor o cierra el envío.`,
-            { duration: 7000 },
-          );
+        if (isShipmentDraft(activeDelivery)) {
+          // El envío sigue en el carrito hasta que la agente diga si va otra
+          // venta en él (ShipmentNextDialog) o lo termine.
+          const next = withShipmentSale(activeDelivery, result.saleNumber);
+          setDelivery(next);
+          askAfterCharge = next;
+          refreshShipmentLists();
         } else {
           setDelivery(null);
           toast.info(
@@ -1231,6 +1374,7 @@ export function PosScreen({
 
       clearCart();
       setPaymentOpen(false);
+      if (askAfterCharge) askAboutShipment(askAfterCharge, result.saleNumber);
 
       // Facturacion CFDI: guardar datos fiscales del cliente y timbrar.
       // Si falla, abrimos el modal de reintento (la venta YA quedo cobrada).
@@ -1274,6 +1418,11 @@ export function PosScreen({
         const q = queued;
         queued = null;
         saleAttemptRef.current = null;
+        // La venta guardada cuenta para su envío (ya lleva su clave): el envío
+        // no se descarta por parecer vacío; se sincroniza y se termina solo.
+        if (isShipmentDraft(activeDelivery)) {
+          setDelivery(withShipmentSale(activeDelivery, q.provisionalNumber));
+        }
         clearCart();
         setPaymentOpen(false);
         const hadCash = payments.some((p) => p.paymentMethod === 'cash');
@@ -1787,11 +1936,25 @@ export function PosScreen({
                 ) {
                   return;
                 }
-                staffLogout();
-                setDeliveryMode(false);
-                setConsolidated(false);
-                setDelivery(null);
-                toast.info('Saliste del modo staff.');
+                // Los envíos de esta sesión no se quedan en captura: con
+                // ventas se terminan, vacíos se descartan (antes de soltar la
+                // sesión, que es la que autoriza la llamada).
+                const drafts = [
+                  delivery,
+                  ...tabs
+                    .filter((t) => t.id !== activeId)
+                    .map((t) => t.parked?.delivery ?? null),
+                ];
+                void Promise.race([
+                  Promise.allSettled(drafts.map((d) => leaveShipment(d))),
+                  new Promise((resolve) => setTimeout(resolve, 4000)),
+                ]).finally(() => {
+                  staffLogout();
+                  setDeliveryMode(false);
+                  setDelivery(null);
+                  setShipmentAsk(null);
+                  toast.info('Saliste del modo staff.');
+                });
               }}
               className="h-7 px-2 text-xs text-white/90 hover:bg-white/10 hover:text-white"
             >
@@ -1940,18 +2103,17 @@ export function PosScreen({
             deliveryMode={deliveryModeActive}
             onDeliveryModeChange={(on) => {
               setDeliveryMode(on);
-              // Regresar a mostrador descarta el domicilio confirmado.
+              // Regresar a mostrador deja el envío: con ventas se termina
+              // (Almacén lo surte); sin ventas se descarta.
               if (!on) {
+                void leaveShipment(delivery);
                 setDelivery(null);
-                setConsolidated(false);
               }
               if (on && cart.customerId && !activeDelivery) {
                 setDeliveryOpenSeq((n) => n + 1);
                 setDeliveryOpen(true);
               }
             }}
-            consolidated={consolidated}
-            onConsolidatedChange={setConsolidated}
             delivery={activeDelivery}
             onDelivery={() => {
               if (!cart.customerId) {
@@ -1962,14 +2124,58 @@ export function PosScreen({
               setDeliveryOpen(true);
             }}
             onDeliveryClear={() => {
-              if (activeDelivery?.consolidated) {
-                toast.info(
-                  `Envío consolidado cerrado con ${activeDelivery.shipmentSales?.length ?? 0} venta(s).`,
-                );
-                setConsolidated(false);
-              }
+              const draft = activeDelivery;
               setDelivery(null);
+              if (!isShipmentDraft(draft)) return;
+              // Uno al que la caja se sumó, o que ya estaba terminado, solo
+              // se suelta (sigue como está en el servidor).
+              if (shipmentLeaveAction(draft) !== 'discard') {
+                toast.info(
+                  `Esta venta ya no se agrega al envío ${draft.shipmentFolio}; el envío sigue como estaba.`,
+                  { position: 'top-center' },
+                );
+                return;
+              }
+              // El envío propio sin ventas se descarta. Se avisa con lo que
+              // conteste el servidor: otra caja pudo sumarle una venta.
+              void posApi
+                .discardShipment(draft.shipmentId)
+                .then(() => {
+                  refreshShipmentLists();
+                  toast.info(
+                    `Envío ${draft.shipmentFolio} descartado: no tenía ventas.`,
+                    { position: 'top-center' },
+                  );
+                })
+                .catch(async (err) => {
+                  const status = await shipmentStatusNow(draft.shipmentId);
+                  if (status === 'cancelled') return;
+                  refreshShipmentLists();
+                  toast.warning(
+                    status === 'closed'
+                      ? `El envío ${draft.shipmentFolio} ya estaba terminado; no se descartó.`
+                      : `El envío ${draft.shipmentFolio} no se descartó (${getApiErrorMessage(err, 'el servidor no respondió').replace(/[.\s]+$/, '')}). Sigue en captura: termínalo desde "Mis entregas" o se termina solo a los 30 minutos si tiene ventas cobradas.`,
+                    { duration: 9000, position: 'top-center' },
+                  );
+                });
             }}
+            onDeliveryFinish={() => {
+              const draft = activeDelivery;
+              if (!draft) return;
+              if (
+                cart.items.length > 0 &&
+                !window.confirm(
+                  `Tienes productos en el carrito sin cobrar. Si terminas el envío ${draft.shipmentFolio ?? ''} ahora, esa venta ya no irá en él y habrá que confirmar otro domicilio. ¿Terminar el envío?`,
+                )
+              ) {
+                return;
+              }
+              void finishShipment(draft).then((done) => {
+                if (done) setDelivery(null);
+              });
+            }}
+            deliveryBusy={shipmentBusy}
+            onPickShipment={() => setShipmentPickerOpen(true)}
             onShowPurchases={() => setPurchasesOpen(true)}
             onCheckout={() => {
               if (cart.items.length === 0) return;
@@ -2099,64 +2305,210 @@ export function PosScreen({
         branchCountryCode={branch.country?.code}
         initial={attachSale ? null : activeDelivery}
         saleNumber={attachSale?.saleNumber}
-        onConfirm={async (draft) => {
-          if (attachSale) {
-            // Venta ya cobrada: la entrega se registra al momento y Almacén
-            // recibe el aviso. Con "varios distribuidores, un solo envío"
-            // marcado, esta venta abre el envío consolidado y el domicilio
-            // queda listo para las siguientes.
-            const openShipment = deliveryModeActive && consolidated;
-            const shipmentKey = openShipment ? crypto.randomUUID() : undefined;
-            try {
-              await posApi.addSaleDelivery(attachSale.id, {
-                ...draftToInput(draft),
-                ...(shipmentKey ? { shipmentKey } : {}),
-              });
-              if (openShipment) {
-                setDelivery({
-                  ...draft,
-                  consolidated: true,
-                  shipmentKey,
-                  shipmentSales: [attachSale.saleNumber],
-                });
-                toast.success(
-                  `Envío consolidado abierto con la venta ${attachSale.saleNumber}: recibe ${draft.recipientName}. Asigna al siguiente distribuidor y cobra, o suma otra venta ya cobrada.`,
-                  { duration: 7000 },
-                );
-              } else {
-                toast.success(
-                  `Entrega a domicilio agregada a la venta ${attachSale.saleNumber}: Almacén la surte y envía.`,
-                  { duration: 6000 },
-                );
+        shipmentFolio={
+          !attachSale && isShipmentDraft(activeDelivery)
+            ? activeDelivery.shipmentFolio
+            : undefined
+        }
+        onPickExisting={
+          !attachSale && isShipmentDraft(activeDelivery)
+            ? undefined
+            : () => {
+                // Se conserva la venta ya cobrada (attachSale): se agrega al
+                // envío que se elija en el buscador.
+                setDeliveryOpen(false);
+                setShipmentPickerOpen(true);
               }
-              void queryClient.invalidateQueries({ queryKey: posKeys.all });
-              setAttachSale(null);
+        }
+        onConfirm={async (draft, meta) => {
+          // 1) Corregir el destino de un envío ya abierto (si no se tocó el
+          //    domicilio, no se vuelve a mandar ni a validar).
+          if (!attachSale && isShipmentDraft(activeDelivery)) {
+            try {
+              const updated = await posApi.updateShipment(
+                activeDelivery.shipmentId,
+                draftToShipmentUpdate(draft, { withAddress: meta.addressChanged }),
+              );
+              setDelivery(
+                shipmentToDraft(updated, draft.customerId, {
+                  joined: activeDelivery.shipmentJoined,
+                }),
+              );
               setDeliveryOpen(false);
+              refreshShipmentLists();
+              toast.success(
+                `Destino del envío ${updated.folio} actualizado: recibe ${updated.recipientName}.`,
+                { position: 'top-center' },
+              );
             } catch (err) {
               toast.error(
-                getApiErrorMessage(err, 'No se pudo agregar la entrega a la venta'),
+                getApiErrorMessage(err, 'No se pudo corregir el destino del envío'),
               );
             }
             return;
           }
-          if (consolidated || activeDelivery?.consolidated) {
-            // Un solo domicilio para varias ventas: la clave del envío la
-            // genera el POS y viaja en cada cobro.
-            setDelivery({
-              ...draft,
-              consolidated: true,
-              shipmentKey: activeDelivery?.shipmentKey ?? crypto.randomUUID(),
-              shipmentSales: activeDelivery?.shipmentSales ?? [],
-            });
-            setDeliveryOpen(false);
-            toast.success(
-              `Envío consolidado abierto: recibe ${draft.recipientName}. Cobra una venta por distribuidor.`,
+
+          // 2) Destino nuevo: se abre el envío en el servidor (folio ENV-…).
+          let shipment: PosShipment | null = null;
+          try {
+            shipment = await posApi.createShipment(
+              draftToShipmentInput(draft, branch.id),
             );
+          } catch (err) {
+            if (!isShipmentsUnavailable(err)) {
+              toast.error(getApiErrorMessage(err, 'No se pudo abrir el envío'));
+              return;
+            }
+            // Sin envío con folio (servidor sin publicar, sin la migración 211,
+            // sin permiso o con error): la venta sale como entrega sencilla,
+            // igual que antes. Confirmar un domicilio nunca queda bloqueado.
+            if (isShipmentsUnavailableUnexpected(err)) {
+              toast.warning(
+                `No se pudo abrir el envío con folio (${getApiErrorMessage(err, 'error del servidor').replace(/[.\s]+$/, '')}). Esta venta sale como entrega sencilla; avisa a Sistemas.`,
+                { duration: 9000, position: 'top-center' },
+              );
+            }
+          }
+          const shipmentDraft = shipment
+            ? shipmentToDraft(shipment, draft.customerId)
+            : null;
+
+          if (attachSale) {
+            // Venta ya cobrada: la entrega se registra al momento.
+            const sale = attachSale;
+            try {
+              await posApi.addSaleDelivery(
+                sale.id,
+                draftToInput(shipmentDraft ?? draft),
+              );
+            } catch (err) {
+              toast.error(
+                getApiErrorMessage(err, 'No se pudo agregar la entrega a la venta'),
+              );
+              if (shipment) {
+                void posApi.discardShipment(shipment.id).catch(() => undefined);
+              }
+              return;
+            }
+            void queryClient.invalidateQueries({ queryKey: posKeys.all });
+            setAttachSale(null);
+            setDeliveryOpen(false);
+            if (shipmentDraft) {
+              // Queda activo para preguntar si va otra venta en el mismo envío.
+              const next = withShipmentSale(shipmentDraft, sale.saleNumber);
+              setDelivery(next);
+              setDeliveryMode(true);
+              askAboutShipment(next, sale.saleNumber);
+              refreshShipmentLists();
+            } else {
+              toast.success(
+                `Entrega a domicilio agregada a la venta ${sale.saleNumber}: Almacén la surte y envía.`,
+                { duration: 6000 },
+              );
+            }
             return;
           }
-          setDelivery(draft);
+
+          // Avisos arriba y cortos: abajo taparían el total y el botón de cobro.
+          if (shipmentDraft && shipment) {
+            setDelivery(shipmentDraft);
+            toast.success(
+              `Envío ${shipment.folio} abierto: recibe ${shipment.recipientName}.`,
+              { position: 'top-center' },
+            );
+          } else {
+            setDelivery(draft);
+            toast.success(`Entrega a domicilio confirmada para ${draft.recipientName}`, {
+              position: 'top-center',
+            });
+          }
           setDeliveryOpen(false);
-          toast.success(`Entrega a domicilio confirmada para ${draft.recipientName}`);
+        }}
+      />
+
+      {/* Agregar la venta a un envío que ya está abierto (el domicilio ya se
+          confirmó en otra venta, de esta caja o de otra) */}
+      <ShipmentPickerDialog
+        isOpen={shipmentPickerOpen}
+        onClose={() => {
+          setShipmentPickerOpen(false);
+          setAttachSale(null);
+        }}
+        branchId={branch.id}
+        branchName={branch.name}
+        branchTz={branchTz}
+        onPick={(shipment) => {
+          setShipmentPickerOpen(false);
+          // Un envío que abrió otra agente no es de esta caja: se le suman
+          // ventas, pero no se termina ni se descarta solo al dejarlo.
+          const draft = shipmentToDraft(
+            shipment,
+            attachSale?.customerId ?? cart.customerId ?? '',
+            { joined: !staffUser || shipment.openedById !== staffUser.id },
+          );
+          if (attachSale) {
+            // Venta ya cobrada: se agrega al envío elegido al momento.
+            const sale = attachSale;
+            setAttachSale(null);
+            void posApi
+              .addSaleDelivery(sale.id, draftToInput(draft))
+              .then(() => {
+                const next = withShipmentSale(draft, sale.saleNumber);
+                setDelivery(next);
+                setDeliveryMode(true);
+                void queryClient.invalidateQueries({ queryKey: posKeys.all });
+                refreshShipmentLists();
+                askAboutShipment(next, sale.saleNumber);
+              })
+              .catch((err) => {
+                toast.error(
+                  getApiErrorMessage(err, 'No se pudo agregar la venta al envío'),
+                );
+              });
+            return;
+          }
+          // Si este pedido ya tenía otro envío, se deja (con ventas se termina).
+          if (delivery && delivery.shipmentId !== shipment.id) {
+            void leaveShipment(delivery);
+          }
+          setDelivery(draft);
+          setDeliveryMode(true);
+          toast.success(
+            `Esta venta se agrega al envío ${shipment.folio} (recibe ${shipment.recipientName}).`,
+            { position: 'top-center' },
+          );
+        }}
+      />
+
+      {/* Al cobrar una venta a domicilio: ¿va otra venta en el mismo envío? */}
+      <ShipmentNextDialog
+        ask={shipmentAsk}
+        busy={shipmentBusy}
+        onAddAnother={() => {
+          const folio = shipmentAsk?.folio;
+          setShipmentAsk(null);
+          if (folio) {
+            toast.info(`El envío ${folio} sigue en el carrito: asigna al siguiente distribuidor.`, {
+              position: 'top-center',
+            });
+          }
+        }}
+        onRelease={() => {
+          // Envío ajeno: sale del carrito y queda como está en el servidor.
+          setDelivery(null);
+          setShipmentAsk(null);
+        }}
+        onFinish={() => {
+          const draft = delivery;
+          if (!draft || draft.shipmentId !== shipmentAsk?.shipmentId) {
+            setShipmentAsk(null);
+            return;
+          }
+          void finishShipment(draft).then((done) => {
+            if (!done) return;
+            setDelivery(null);
+            setShipmentAsk(null);
+          });
         }}
       />
 
@@ -2182,6 +2534,12 @@ export function PosScreen({
         branchTz={branchTz}
         staffMode={staffActive}
         onSelectSale={(id) => setSelectedSaleId(id)}
+        onShipmentClosed={(shipmentId) => {
+          if (delivery?.shipmentId === shipmentId) {
+            setDelivery(null);
+            setShipmentAsk(null);
+          }
+        }}
       />
 
       {/* Promociones vigentes del país de la sucursal (solo informativo) */}
@@ -2238,8 +2596,8 @@ export function PosScreen({
         saleId={selectedSaleId}
         staffMode={staffActive}
         attachLabel={
-          activeDelivery?.consolidated
-            ? `Sumar esta venta al envío consolidado (${activeDelivery.recipientName})`
+          isShipmentDraft(activeDelivery)
+            ? `Agregar esta venta al envío ${activeDelivery.shipmentFolio} (recibe ${activeDelivery.recipientName})`
             : undefined
         }
         onAddDelivery={(sale) => {
@@ -2249,19 +2607,18 @@ export function PosScreen({
             );
             return;
           }
-          // Con un envío consolidado abierto la venta se suma directo (mismo
+          // Con un envío activo en el carrito la venta se agrega directo (mismo
           // domicilio, misma clave), sin volver a confirmar datos.
-          if (activeDelivery?.consolidated) {
+          if (isShipmentDraft(activeDelivery)) {
             const shipment = activeDelivery;
             void posApi
               .addSaleDelivery(sale.id, draftToInput(shipment))
               .then(() => {
-                const sales = [...(shipment.shipmentSales ?? []), sale.saleNumber];
-                setDelivery({ ...shipment, shipmentSales: sales });
+                const next = withShipmentSale(shipment, sale.saleNumber);
+                setDelivery(next);
                 void queryClient.invalidateQueries({ queryKey: posKeys.all });
-                toast.success(
-                  `Venta ${sale.saleNumber} sumada al envío consolidado (${sales.length} venta(s)).`,
-                );
+                refreshShipmentLists();
+                askAboutShipment(next, sale.saleNumber);
               })
               .catch((err) => {
                 toast.error(
@@ -2328,8 +2685,8 @@ export function PosScreen({
         onEntered={(b) => {
           setStaffLoginOpen(false);
           setDeliveryMode(false);
-          setConsolidated(false);
           setDelivery(null);
+          setShipmentAsk(null);
           usePosOrderTabs.getState().reset();
           toast.success(
             `Modo staff activo — operando sucursal ${b.code} — ${b.name}`,
