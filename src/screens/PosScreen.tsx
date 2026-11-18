@@ -120,10 +120,8 @@ import {
 } from '@/lib/seasonalReceipt';
 import { useSeasonalBundle } from '@/hooks/useSeasonalPromotions';
 import { cartGrossTotal, usePosCartStore } from '@/stores/pos-cart.store';
-import {
-  useStaffSession,
-  STAFF_IDLE_TIMEOUT_MS,
-} from '@/stores/staff-session.store';
+import { useStaffSession } from '@/stores/staff-session.store';
+import { isStaffIdle, staffIdleLabel } from '@/lib/staffIdle';
 import { staffLogout } from '@/lib/staffApi';
 import {
   posKeys,
@@ -719,18 +717,20 @@ export function PosScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [branchId]);
 
-  // Cierre automático del modo staff por inactividad (15 min sin teclado ni
-  // clics). El carrito se limpia al salir (efecto de cambio de sucursal).
+  // Cierre automático del modo staff por inactividad (sin teclado ni clics):
+  // 15 minutos, o una jornada si quien entró es de Call Center (lib/staffIdle).
+  // El carrito se limpia al salir (efecto de cambio de sucursal).
   useEffect(() => {
     if (!staffActive) return;
     const touch = () => useStaffSession.getState().touch();
     window.addEventListener('pointerdown', touch);
     window.addEventListener('keydown', touch);
     const interval = window.setInterval(() => {
-      const last = useStaffSession.getState().lastActivityAt;
-      if (Date.now() - last > STAFF_IDLE_TIMEOUT_MS) {
+      const { lastActivityAt, user } = useStaffSession.getState();
+      if (isStaffIdle(lastActivityAt, Date.now(), user?.roleCode)) {
+        const idle = staffIdleLabel(user?.roleCode);
         staffLogout();
-        toast.info('Modo staff cerrado por inactividad.');
+        toast.info(`Modo staff cerrado por inactividad (${idle} sin uso).`);
       }
     }, 30_000);
     return () => {

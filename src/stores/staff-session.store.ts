@@ -37,9 +37,9 @@ export interface StaffUser {
   departmentName?: string | null;
 }
 
-/** Cierre automático por inactividad (ventas en curso incluidas — la persona
- *  puede volver a entrar; el carrito no se toca al expirar). */
-export const STAFF_IDLE_TIMEOUT_MS = 15 * 60_000;
+// Cierre automático por inactividad (ventas en curso incluidas — la persona
+// puede volver a entrar): el plazo depende del rol de quien entró y vive en
+// lib/staffIdle.ts (15 minutos; una jornada para Call Center).
 
 interface StaffSessionState {
   user: StaffUser | null;
