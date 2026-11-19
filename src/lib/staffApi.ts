@@ -7,6 +7,11 @@
 
 import axios from 'axios';
 import { api, onStaffTokenExpired } from './api';
+import {
+  buildStaffHandoff,
+  parseStaffHandoff,
+  staffHandoffVerdict,
+} from './staffHandoff';
 import { useStaffSession, type StaffBranch, type StaffUser } from '@/stores/staff-session.store';
 
 interface LoginResponse {
@@ -272,4 +277,90 @@ onStaffTokenExpired(tryRefreshStaffToken);
 
 export function staffLogout(): void {
   useStaffSession.getState().end();
+}
+
+// ---- Relevo a través de «Reiniciar y actualizar» (lib/staffHandoff.ts) ----
+
+/**
+ * Justo antes de reiniciar para instalar la actualización: guarda (cifrado) el
+ * modo staff para restaurarlo al volver. Sin modo staff activo no guarda nada y
+ * borra cualquier relevo viejo. NUNCA lanza: la actualización no se frena por esto.
+ */
+export async function staffSaveHandoffForUpdate(
+  terminalLicenseId: string | null | undefined,
+): Promise<void> {
+  try {
+    const st = useStaffSession.getState();
+    const handoff = buildStaffHandoff(
+      {
+        user: st.user,
+        accessToken: st.accessToken,
+        refreshToken: st.refreshToken,
+        branches: st.branches,
+        selectedBranch: st.selectedBranch,
+        lastActivityAt: st.lastActivityAt,
+      },
+      Date.now(),
+      terminalLicenseId,
+    );
+    if (handoff) {
+      await window.toniclife.staffHandoff.save(handoff);
+    } else {
+      await window.toniclife.staffHandoff.clear();
+    }
+  } catch {
+    /* sin relevo: al volver se entra otra vez al modo staff, como antes */
+  }
+}
+
+/**
+ * Al arrancar: si la app viene de «Reiniciar y actualizar» con el modo staff
+ * abierto, lo restaura. Devuelve la sucursal con la que quedó operando, o null
+ * si no había nada que restaurar (o ya no vale: caducó, pasó la inactividad,
+ * es de otra terminal o el servidor ya no deja operar a esa cuenta).
+ * El relevo se consume aquí: leerlo lo borra del disco.
+ */
+export async function staffRestoreAfterUpdate(
+  terminalLicenseId: string | null | undefined,
+): Promise<StaffBranch | null> {
+  let raw: unknown = null;
+  try {
+    raw = await window.toniclife.staffHandoff.take();
+  } catch {
+    return null;
+  }
+  const handoff = parseStaffHandoff(raw);
+  if (!handoff) return null;
+  if (staffHandoffVerdict(handoff, Date.now(), terminalLicenseId) !== 'ok') {
+    return null;
+  }
+  // Alguien ya entró al modo staff mientras tanto: manda esa sesión.
+  if (useStaffSession.getState().user) return null;
+  useStaffSession.getState().restore(handoff);
+
+  // El servidor confirma que la cuenta sigue pudiendo operar y con qué
+  // sucursales (un 401 pasa antes por el refresh; si falla, la sesión se cierra).
+  try {
+    const { data } = await api.get<StaffBranch[]>('/pos/staff/branches');
+    const st = useStaffSession.getState();
+    if (st.user?.id !== handoff.user.id) return null;
+    const selected =
+      data.find((b) => b.id === handoff.selectedBranch?.id) ?? null;
+    if (!selected) {
+      // Ya no tiene esa sucursal: mejor entrar de nuevo que operar otra a ciegas.
+      staffLogout();
+      return null;
+    }
+    st.setBranches(data, selected);
+    return selected;
+  } catch (err) {
+    if (axios.isAxiosError(err) && err.response) {
+      // El servidor contestó que no (403, 401 sin refresh…): se cierra.
+      staffLogout();
+      return null;
+    }
+    // Sin conexión: se conserva tal cual, igual que si no se hubiera reiniciado.
+    const st = useStaffSession.getState();
+    return st.user?.id === handoff.user.id ? st.selectedBranch : null;
+  }
 }

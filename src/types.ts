@@ -426,6 +426,14 @@ declare global {
         load: () => Promise<unknown[]>;
         save: (records: unknown[]) => Promise<void>;
       };
+      /** Relevo del modo staff a través de «Reiniciar y actualizar» (cifrado, de un solo uso). */
+      staffHandoff: {
+        /** false = no se guardó (el equipo no ofrece cifrado). */
+        save: (payload: unknown) => Promise<boolean>;
+        /** Lo lee y lo BORRA. null = no hay. */
+        take: () => Promise<unknown>;
+        clear: () => Promise<void>;
+      };
       window: {
         setTitle: (title: string) => Promise<void>;
         close: () => Promise<void>;

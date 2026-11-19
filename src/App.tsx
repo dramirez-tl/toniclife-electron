@@ -32,7 +32,11 @@ import type {
   StoredSession,
 } from '@/types';
 import { setDeviceToken, onApiUnauthorized } from '@/lib/api';
-import { staffLogout } from '@/lib/staffApi';
+import {
+  staffLogout,
+  staffRestoreAfterUpdate,
+  staffSaveHandoffForUpdate,
+} from '@/lib/staffApi';
 import {
   validateLicense,
   heartbeat as sendHeartbeat,
@@ -65,6 +69,22 @@ type PosOperations = {
 };
 
 const HEARTBEAT_INTERVAL_MS = 60_000; // 60s
+
+/**
+ * Si la app viene de «Reiniciar y actualizar» con el modo staff abierto, lo deja
+ * como estaba (lib/staffHandoff.ts). No bloquea el arranque y, si no hay nada
+ * que restaurar, no hace nada.
+ */
+function restoreStaffAfterUpdate(terminalLicenseId: string): void {
+  void staffRestoreAfterUpdate(terminalLicenseId)
+    .then((branch) => {
+      if (!branch) return;
+      toast.success(
+        `Modo staff restaurado tras la actualización — sucursal ${branch.code} — ${branch.name}`,
+      );
+    })
+    .catch(() => undefined);
+}
 
 export function App() {
   const [state, setState] = useState<AppState>({ kind: 'loading' });
@@ -110,6 +130,8 @@ export function App() {
           console.warn('[POS] La sesion local expiro (timestamp local).');
           await window.toniclife.session.clear();
         }
+        // Sin terminal activa no hay modo staff que restaurar: el relevo se borra.
+        void window.toniclife.staffHandoff.clear().catch(() => undefined);
         setState({ kind: 'activation' });
         return;
       }
@@ -172,6 +194,7 @@ export function App() {
         setWindowTitle(
           `Tonic Life POS · Sucursal ${updated.branch.code} — ${updated.branch.name}`,
         );
+        restoreStaffAfterUpdate(updated.license.id);
       } else if (result.kind === 'invalid') {
         // 401: el interceptor ya limpio la sesion y mostro el toast.
         // 403: limpiamos aqui (la API rechazo por revoke/hardware mismatch).
@@ -186,6 +209,7 @@ export function App() {
         setWindowTitle(
           `Tonic Life POS · Sucursal ${stored.branch.code} — ${stored.branch.name}`,
         );
+        restoreStaffAfterUpdate(stored.license.id);
       }
     })().catch((err) => {
       console.error('Error al inicializar la terminal:', err);
@@ -537,7 +561,14 @@ export function App() {
           server fuerce versión mínima (2.3.3). */}
       {updateReady && updateOverlayVisible && (
         <div className="fixed inset-0 z-[100]">
-          <UpdateRequiredScreen version={updateReady} />
+          <UpdateRequiredScreen
+            version={updateReady}
+            onBeforeInstall={() =>
+              staffSaveHandoffForUpdate(
+                state.kind === 'pos' ? state.session.license.id : null,
+              )
+            }
+          />
         </div>
       )}
       <Toaster />

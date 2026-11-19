@@ -29,6 +29,11 @@ import {
 import type { QuotePayload } from '../src/lib/quoteHtml';
 import { loadSession, saveSession, clearSession, type StoredSession } from './storage';
 import { loadOutbox, saveOutbox } from './outbox';
+import {
+  clearStaffHandoff,
+  saveStaffHandoff,
+  takeStaffHandoff,
+} from './staff-handoff';
 import { startGoogleSignIn, cancelGoogleSignIn } from './google';
 import {
   loadPrinterConfig,
@@ -223,6 +228,20 @@ ipcMain.handle('session:save', (_evt, session: StoredSession) => {
 
 ipcMain.handle('session:clear', () => {
   clearSession();
+  // Sin terminal no hay modo staff que conservar.
+  clearStaffHandoff();
+});
+
+// Relevo del modo staff a través de «Reiniciar y actualizar» (staff-handoff.ts):
+// se guarda cifrado justo antes de reiniciar y se lee UNA vez al volver.
+ipcMain.handle('staffHandoff:save', (_evt, payload: unknown) =>
+  saveStaffHandoff(payload),
+);
+
+ipcMain.handle('staffHandoff:take', () => takeStaffHandoff());
+
+ipcMain.handle('staffHandoff:clear', () => {
+  clearStaffHandoff();
 });
 
 // Cola local de ventas (escritura atómica en userData; ver outbox.ts).

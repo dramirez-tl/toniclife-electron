@@ -9,6 +9,9 @@
 // entraron 185 veces al modo staff. Para el rol `call_center` la inactividad
 // permitida es de una jornada (10 horas); los demás roles siguen en 15 minutos.
 // La sesión sigue viviendo solo en memoria: al cerrar la aplicación se pierde.
+// Única excepción (19-nov-2026): «Reiniciar y actualizar» la conserva a través
+// de ese reinicio (lib/staffHandoff.ts) SIN reiniciar este reloj: la inactividad
+// sigue contando desde el último movimiento de antes de actualizar.
 
 /** Inactividad permitida en una caja compartida (todos los roles salvo los de abajo). */
 export const STAFF_IDLE_TIMEOUT_MS = 15 * 60_000;

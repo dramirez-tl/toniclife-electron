@@ -16,14 +16,35 @@ import { APP_VERSION } from '@/lib/version';
 
 interface UpdateRequiredScreenProps {
   version: string;
+  /**
+   * Lo último que se hace antes de reiniciar (guardar el relevo del modo staff).
+   * Nunca debe frenar la actualización: si falla o tarda, se reinicia igual.
+   */
+  onBeforeInstall?: () => Promise<void>;
 }
 
-export function UpdateRequiredScreen({ version }: UpdateRequiredScreenProps) {
+/** Tope para lo que se hace antes de reiniciar: la actualización no espera más. */
+const BEFORE_INSTALL_TIMEOUT_MS = 2_000;
+
+export function UpdateRequiredScreen({ version, onBeforeInstall }: UpdateRequiredScreenProps) {
   const [installing, setInstalling] = useState(false);
 
   const handleInstall = () => {
+    if (installing) return;
     setInstalling(true);
-    void window.toniclife.updater.install();
+    void (async () => {
+      if (onBeforeInstall) {
+        try {
+          await Promise.race([
+            onBeforeInstall(),
+            new Promise<void>((resolve) => window.setTimeout(resolve, BEFORE_INSTALL_TIMEOUT_MS)),
+          ]);
+        } catch {
+          /* se reinicia igual */
+        }
+      }
+      void window.toniclife.updater.install();
+    })();
   };
 
   return (

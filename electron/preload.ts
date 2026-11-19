@@ -28,6 +28,14 @@ const api = {
     save: (session: StoredSession): Promise<void> => ipcRenderer.invoke('session:save', session),
     clear: (): Promise<void> => ipcRenderer.invoke('session:clear'),
   },
+  // Relevo del modo staff a través de «Reiniciar y actualizar»: cifrado, de un
+  // solo uso (leer = borrar). Ver electron/staff-handoff.ts.
+  staffHandoff: {
+    save: (payload: unknown): Promise<boolean> =>
+      ipcRenderer.invoke('staffHandoff:save', payload),
+    take: (): Promise<unknown> => ipcRenderer.invoke('staffHandoff:take'),
+    clear: (): Promise<void> => ipcRenderer.invoke('staffHandoff:clear'),
+  },
   // Cola local de ventas guardadas sin conexión (sales-outbox.json, atómico).
   outbox: {
     load: (): Promise<unknown[]> => ipcRenderer.invoke('outbox:load'),

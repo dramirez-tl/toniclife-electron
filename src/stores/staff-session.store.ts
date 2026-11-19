@@ -4,8 +4,10 @@
 // operaciones de negocio viajan con su JWT + branchId (el API deja la venta
 // con seller_id = la persona real → trazabilidad).
 //
-// SOLO EN MEMORIA: nunca se persiste a disco de la terminal. Al cerrar la
-// app, cerrar sesión o expirar por inactividad, se pierde.
+// SOLO EN MEMORIA: al cerrar la app, cerrar sesión o expirar por inactividad,
+// se pierde. ÚNICA excepción (19-nov-2026): «Reiniciar y actualizar» la conserva
+// a través de ESE reinicio con un relevo cifrado, de un solo uso y que caduca
+// en minutos (lib/staffHandoff.ts); el reloj de inactividad no se reinicia.
 
 import { create } from 'zustand';
 import { setStaffToken } from '@/lib/api';
@@ -60,6 +62,20 @@ interface StaffSessionState {
   selectBranch: (branch: StaffBranch | null) => void;
   /** Rota tokens tras un refresh exitoso. */
   setTokens: (accessToken: string, refreshToken: string) => void;
+  /**
+   * Deja la sesión como estaba antes de «Reiniciar y actualizar», con la misma
+   * sucursal y el MISMO último movimiento (la actualización no alarga la sesión).
+   */
+  restore: (saved: {
+    user: StaffUser;
+    accessToken: string;
+    refreshToken: string;
+    branches: StaffBranch[];
+    selectedBranch: StaffBranch | null;
+    lastActivityAt: number;
+  }) => void;
+  /** Sucursales que el servidor confirma tras restaurar (y la elegida, si sigue). */
+  setBranches: (branches: StaffBranch[], selected: StaffBranch | null) => void;
   touch: () => void;
   end: () => void;
 }
@@ -95,6 +111,24 @@ export const useStaffSession = create<StaffSessionState>((set, get) => ({
     if (!get().user) return;
     setStaffToken(accessToken);
     set({ accessToken, refreshToken });
+  },
+
+  restore: (saved) => {
+    setStaffToken(saved.accessToken);
+    set({
+      user: saved.user,
+      accessToken: saved.accessToken,
+      refreshToken: saved.refreshToken,
+      branches: saved.branches,
+      selectedBranch: saved.selectedBranch,
+      lastActivityAt: saved.lastActivityAt,
+    });
+  },
+
+  setBranches: (branches, selected) => {
+    // Si la sesión se cerró mientras se consultaba, no se resucita nada.
+    if (!get().user) return;
+    set({ branches, selectedBranch: selected });
   },
 
   touch: () => set({ lastActivityAt: Date.now() }),
