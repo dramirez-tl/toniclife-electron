@@ -1,8 +1,11 @@
 // invoiceEmail.ts - Helpers del envío de la factura CFDI por correo.
 //
-// El API manda la factura al correo fiscal/de contacto del cliente justo al
-// timbrar (si lo tiene) y expone el resultado en SaleDto.invoice
-// (emailedAt/emailedTo/emailCount). Aquí se centralizan los textos para que
+// El API manda la factura justo al timbrar al correo de quien la RECIBE: el
+// correo capturado con sus datos fiscales y, solo si la factura está a nombre
+// del propio cliente de la venta, su correo de contacto (una factura a nombre
+// de otra persona ya no sale al correo del distribuidor: 18-nov-2026). El
+// resultado viene en SaleDto.invoice (emailedAt/emailedTo/emailCount). Aquí
+// se centralizan los textos para que
 // los tres caminos de timbrado (cobro, reintento y "Facturar" desde ventas)
 // avisen igual al cajero.
 
@@ -37,7 +40,8 @@ export function looksLikeEmail(value: string): boolean {
 
 /**
  * Aviso tras timbrar: éxito + a quién se envió, o éxito + advertencia de que
- * no salió el correo (cliente sin correo) con la pista de dónde reenviarla.
+ * no salió el correo (falta el correo de quien recibe la factura) con la
+ * pista de dónde reenviarla.
  *
  * La respuesta de POST /pos/sales/:id/stamp trae la factura tal como quedó
  * ANTES de mandar el correo (emailedAt siempre null), así que no sirve para
@@ -69,7 +73,7 @@ export async function notifyInvoiceStamped(
   const freshInv = fresh?.invoice;
   if (freshInv && !freshInv.emailedAt && (freshInv.emailCount ?? 0) === 0) {
     toast.warning(
-      'No se envió por correo: el cliente no tiene correo; envíala desde el detalle de la venta',
+      'No se envió por correo: falta el correo de quien recibe la factura. Envíala desde el detalle de la venta.',
       { duration: 10_000 },
     );
   }

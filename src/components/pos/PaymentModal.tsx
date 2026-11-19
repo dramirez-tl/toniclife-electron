@@ -31,6 +31,7 @@ import {
 import { cn } from '@/lib/utils';
 import { posApi } from '@/lib/posApi';
 import { useFiscalCatalogs, usePosCustomerFiscalData } from '@/hooks/usePos';
+import { INVOICE_EMAIL_HINT } from '@/components/pos/FiscalDataFields';
 import {
   PosPaymentMethod,
   type CreatePaymentInput,
@@ -646,12 +647,15 @@ export function PaymentModal({
                       </SelectContent>
                     </Select>
                   </FField>
-                  <FField label="Correo (opcional)" full>
+                  <FField label="Correo de quien recibe la factura (opcional)" full>
                     <Input
                       type="email"
                       value={fiscal.email}
                       onChange={(e) => setF('email', e.target.value)}
                     />
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {INVOICE_EMAIL_HINT}
+                    </p>
                   </FField>
                   <FField label="Metodo de pago CFDI" full>
                     <div

@@ -141,13 +141,14 @@ export function FiscalDataFields({
           </SelectContent>
         </Select>
       </FField>
-      <FField label="Correo (opcional)" full>
+      <FField label="Correo de quien recibe la factura (opcional)" full>
         <Input
           type="email"
           value={value.email ?? ''}
           onChange={(e) => onChange({ email: e.target.value })}
           disabled={disabled}
         />
+        <p className="mt-1 text-xs text-muted-foreground">{INVOICE_EMAIL_HINT}</p>
       </FField>
       <FField label="Metodo de pago CFDI" full>
         {allowPpd ? (
@@ -202,6 +203,13 @@ export function FiscalDataFields({
     </div>
   );
 }
+
+/**
+ * La factura sale al correo de quien la RECIBE. Desde el 18-nov-2026 el servidor ya no la manda
+ * al correo del distribuidor cuando está a nombre de otra persona (folio 146418).
+ */
+export const INVOICE_EMAIL_HINT =
+  'Si la factura va a nombre de otra persona, escribe aquí SU correo. Sin correo no se envía sola: se reenvía desde el detalle de la venta.';
 
 export function FField({
   label,
