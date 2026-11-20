@@ -533,6 +533,7 @@ export function RecentSales({
             currencySymbol={currencySymbol}
             invoicingEnabled={invoicingEnabled}
             compact
+            collapsible
           />
         </div>
       )}

@@ -6,12 +6,18 @@
 // cada estado a una leyenda en español. El POS solo EMITE la global (de un día
 // terminado o del DÍA EN CURSO, cuando la caja ya impactó todas sus ventas;
 // 31-oct-2026): cancelar o reexpedir es de Contabilidad desde el admin.
+//
+// En "Ventas recientes" es PLEGABLE (19-nov-2026, pedido de sucursales: abierta
+// tapa la lista de ventas): plegada queda en un renglón con el estado del día
+// (lib/globalDayCollapse.ts) y el equipo recuerda cómo la dejaron.
 
 import { useState } from 'react';
 import { toast } from 'sonner';
 import {
   BookCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   FileCode2,
   FileText,
@@ -22,6 +28,12 @@ import {
 import { Button } from '@/components/ui/button';
 import { getApiErrorMessage } from '@/lib/apiError';
 import { todayLocal } from '@/lib/date';
+import {
+  globalDaySummary,
+  readGlobalCardCollapsed,
+  saveGlobalCardCollapsed,
+  type GlobalSummaryTone,
+} from '@/lib/globalDayCollapse';
 import { useGlobalDays } from '@/hooks/usePos';
 import { posApi } from '@/lib/posApi';
 import {
@@ -43,7 +55,22 @@ interface GlobalDayCardProps {
   compact?: boolean;
   /** Zona horaria de la sucursal: decide si `day` es HOY (aviso al emitir). */
   branchTz?: string;
+  /**
+   * La tarjeta se puede plegar (panel "Ventas recientes": abierta tapa la
+   * lista). Plegada deja un renglón con el estado del día; la preferencia se
+   * recuerda en el equipo.
+   */
+  collapsible?: boolean;
 }
+
+/** Color del renglón de la tarjeta plegada. */
+const SUMMARY_TONE_CLASS: Record<GlobalSummaryTone, string> = {
+  muted: 'text-muted-foreground',
+  ok: 'text-emerald-700',
+  warn: 'text-amber-700',
+  error: 'text-destructive',
+  busy: 'text-primary',
+};
 
 export function GlobalDayCard({
   branchId,
@@ -53,6 +80,7 @@ export function GlobalDayCard({
   invoicingEnabled,
   compact = false,
   branchTz,
+  collapsible = false,
 }: GlobalDayCardProps) {
   // Sondea cada 5 s mientras la global del día se timbra en segundo plano.
   const { data, isLoading, isError, refetch } = useGlobalDays(
@@ -64,6 +92,15 @@ export function GlobalDayCard({
   );
   const [modalOpen, setModalOpen] = useState(false);
   const [downloading, setDownloading] = useState<'pdf' | 'xml' | null>(null);
+  const [collapsed, setCollapsed] = useState<boolean>(
+    () => collapsible && readGlobalCardCollapsed(),
+  );
+  const isCollapsed = collapsible && collapsed;
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    saveGlobalCardCollapsed(next);
+  };
   const row: GlobalDayStatusRow | undefined = data?.find(
     (d) => d.localDate === day,
   );
@@ -110,16 +147,54 @@ export function GlobalDayCard({
   // muestra nada en vez de un error ruidoso (la global sigue en el admin).
   if (isError) return null;
 
+  // Plegada, el título se acorta a "Global" para que el renglón (estado e
+  // importe del día) quepa completo en el panel de 288 px aun con días de
+  // más de $100,000; el nombre completo queda en el tooltip.
+  const title = (
+    <>
+      <BookCheck className="size-3.5 text-primary shrink-0" />
+      <span className={`${textSize} font-semibold text-foreground shrink-0`}>
+        {isCollapsed ? 'Global' : 'Factura global'}
+        {compact ? '' : ` del ${day}`}
+      </span>
+    </>
+  );
+  const summary = isCollapsed ? globalDaySummary(row, isLoading, fmt) : null;
+
   return (
     <div className={`rounded-lg border bg-card ${pad}`}>
-      <div className="flex items-center gap-1.5 mb-1">
-        <BookCheck className="size-3.5 text-primary shrink-0" />
-        <span className={`${textSize} font-semibold text-foreground`}>
-          Factura global
-          {compact ? '' : ` del ${day}`}
-        </span>
-      </div>
-      {isLoading || !row ? (
+      {collapsible ? (
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          aria-expanded={!isCollapsed}
+          title={
+            isCollapsed
+              ? 'Mostrar el detalle de la factura global'
+              : 'Contraer la factura global para ver más ventas'
+          }
+          className={`flex w-full items-center gap-1.5 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            isCollapsed ? '' : 'mb-1'
+          }`}
+        >
+          {title}
+          {summary && (
+            <span
+              className={`${textSize} min-w-0 flex-1 truncate ${SUMMARY_TONE_CLASS[summary.tone]}`}
+            >
+              {summary.text}
+            </span>
+          )}
+          {isCollapsed ? (
+            <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+          ) : (
+            <ChevronUp className="ml-auto size-4 shrink-0 text-muted-foreground" />
+          )}
+        </button>
+      ) : (
+        <div className="flex items-center gap-1.5 mb-1">{title}</div>
+      )}
+      {isCollapsed ? null : isLoading || !row ? (
         <p className={`${textSize} text-muted-foreground`}>
           {isLoading ? 'Consultando...' : 'Sin información del día.'}
         </p>
