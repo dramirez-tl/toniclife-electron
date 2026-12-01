@@ -27,7 +27,8 @@ import {
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { cartGrossTotal, usePosCartStore } from '@/stores/pos-cart.store';
+import { usePosCartStore } from '@/stores/pos-cart.store';
+import { couponValidationInput } from '@/lib/couponValidation';
 import { buildReceiptTotalsRows } from '@/lib/receiptTotals';
 import { posApi } from '@/lib/posApi';
 import { formatIncludes, isKitLikeType } from '@/lib/kitComponents';
@@ -206,11 +207,16 @@ export function Cart({
       // cualquier descuento (lo que paga el cliente; regla 29-oct-2026). No
       // sirve subtotal + impuestos: esos ya quedan con el descuento aplicado.
       // El API re-valida al crear la venta.
-      const result = await posApi.validateCoupon({
-        code,
-        subtotal: cartGrossTotal(cart.items),
-        customerId: cart.customerId,
-      });
+      // La sucursal va siempre: en modo staff no hay terminal y, sin ella, el
+      // servidor no puede validar ningún cupón (ver lib/couponValidation).
+      const result = await posApi.validateCoupon(
+        couponValidationInput({
+          code,
+          items: cart.items,
+          customerId: cart.customerId,
+          branchId,
+        }),
+      );
       if (!result.valid || !result.coupon) {
         setCouponError(result.reason || 'Cupón inválido');
         return;

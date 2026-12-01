@@ -883,6 +883,8 @@ export function PosScreen({
           code: cartCouponCode,
           subtotal: couponBase,
           customerId: cartCustomerId,
+          // En modo staff no hay terminal: sin la sucursal el servidor no valida.
+          branchId,
         });
         if (cancelled) return;
         const st = usePosCartStore.getState();
@@ -908,7 +910,7 @@ export function PosScreen({
     return () => {
       cancelled = true;
     };
-  }, [cartCouponCode, couponBase, cartCustomerId]);
+  }, [cartCouponCode, couponBase, cartCustomerId, branchId]);
 
   /**
    * Asegura que exista una sesion de caja. Si no hay, auto-abre una con la
