@@ -66,6 +66,9 @@ type PosOperations = {
   invoicingEnabled: boolean;
   /** Checador de asistencia habilitado en esta terminal (rollout por terminal). */
   attendanceEnabled: boolean;
+  /** El Checador de esta caja reconoce por el rostro (se enciende caja por
+   *  caja desde el admin; apagado = se checa con número, como siempre). */
+  faceRecognitionEnabled: boolean;
 };
 
 const HEARTBEAT_INTERVAL_MS = 60_000; // 60s
@@ -100,6 +103,7 @@ export function App() {
     invoicingEnabled: true,
     // Default apagado: solo se prende si el server lo indica (rollout por terminal).
     attendanceEnabled: false,
+    faceRecognitionEnabled: false,
   });
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const queryClient = useQueryClient();
@@ -145,6 +149,7 @@ export function App() {
           message: stored.operations.message ?? null,
           invoicingEnabled: stored.operations.invoicingEnabled ?? true,
           attendanceEnabled: stored.operations.attendanceEnabled ?? false,
+          faceRecognitionEnabled: stored.operations.faceRecognitionEnabled ?? false,
         });
       }
       const result = await validateLicense();
@@ -176,6 +181,7 @@ export function App() {
             message: result.data.operationsMessage,
             invoicingEnabled: result.data.invoicingEnabled ?? true,
             attendanceEnabled: result.data.attendanceEnabled ?? false,
+            faceRecognitionEnabled: result.data.faceRecognitionEnabled ?? false,
           },
         };
         await window.toniclife.session.save(updated);
@@ -184,6 +190,7 @@ export function App() {
           message: result.data.operationsMessage ?? null,
           invoicingEnabled: result.data.invoicingEnabled ?? true,
           attendanceEnabled: result.data.attendanceEnabled ?? false,
+          faceRecognitionEnabled: result.data.faceRecognitionEnabled ?? false,
         });
         // Estado de bloqueo inicial (el socket lo confirmará/actualizará al conectar).
         setLock({
@@ -319,6 +326,7 @@ export function App() {
           message: r.data.operationsMessage ?? null,
           invoicingEnabled: r.data.invoicingEnabled ?? true,
           attendanceEnabled: r.data.attendanceEnabled ?? false,
+          faceRecognitionEnabled: r.data.faceRecognitionEnabled ?? false,
         });
         // Dictamen 2.1.5: el heartbeat es el RESPALDO del socket para el
         // bloqueo por conteo — con el socket caído, el lock igual se aplica
@@ -343,6 +351,7 @@ export function App() {
                 message: r.data.operationsMessage,
                 invoicingEnabled: r.data.invoicingEnabled ?? true,
                 attendanceEnabled: r.data.attendanceEnabled ?? false,
+                faceRecognitionEnabled: r.data.faceRecognitionEnabled ?? false,
               },
             })
             .catch(() => {});
@@ -428,6 +437,7 @@ export function App() {
         message: result.data.operationsMessage ?? null,
         invoicingEnabled: result.data.invoicingEnabled ?? true,
         attendanceEnabled: result.data.attendanceEnabled ?? false,
+        faceRecognitionEnabled: result.data.faceRecognitionEnabled ?? false,
       });
       const latest = await window.toniclife.session.load();
       if (latest) {
@@ -439,6 +449,7 @@ export function App() {
               message: result.data.operationsMessage,
               invoicingEnabled: result.data.invoicingEnabled ?? true,
               attendanceEnabled: result.data.attendanceEnabled ?? false,
+              faceRecognitionEnabled: result.data.faceRecognitionEnabled ?? false,
             },
           })
           .catch(() => {});
@@ -544,6 +555,7 @@ export function App() {
             operationsMessage={posOps.message}
             invoicingEnabled={posOps.invoicingEnabled}
             attendanceEnabled={posOps.attendanceEnabled}
+            faceRecognitionEnabled={posOps.faceRecognitionEnabled}
             onRefresh={refreshStatus}
           />
         )}

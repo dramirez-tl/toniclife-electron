@@ -184,6 +184,8 @@ interface PosScreenProps {
    *  terminal). false/undefined = ocultar el botón "Checador" (el server además
    *  rechaza el checado desde esta terminal con 403). */
   attendanceEnabled?: boolean;
+  /** El Checador de esta caja reconoce por el rostro (interruptor por caja). */
+  faceRecognitionEnabled?: boolean;
   /** Re-valida contra el server (gate + datos) sin recargar la app. */
   onRefresh?: () => Promise<{
     ok: boolean;
@@ -228,6 +230,7 @@ export function PosScreen({
   operationsMessage,
   invoicingEnabled = true,
   attendanceEnabled = false,
+  faceRecognitionEnabled = false,
   onRefresh,
 }: PosScreenProps) {
   // Rollout: cuerpo bloqueado ("próximamente"). El header sigue vivo para poder
@@ -2675,6 +2678,9 @@ export function PosScreen({
         isOpen={attendanceOpen}
         onClose={() => setAttendanceOpen(false)}
         branch={branch}
+        // En modo staff las peticiones van con la sesión de la persona, no con
+        // la licencia de la caja: el servidor ahí no reconoce rostros.
+        faceRecognition={faceRecognitionEnabled && !staffActive}
       />
 
       {/* Login OCULTO del modo staff (clic al logo del header) */}

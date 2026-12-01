@@ -1630,8 +1630,32 @@ export interface AttendanceLookupResponse {
     occurredAt: string;
     localTime: string;
   } | null;
+  /** TODO lo que ya registró hoy, en orden (cada paso va una vez al día).
+   *  Ausente en APIs anteriores al 24-nov-2026. */
+  todayEvents?: {
+    eventType: AttendanceEventType;
+    occurredAt: string;
+    localTime: string;
+  }[];
   suggestedType: AttendanceEventType;
+  /** Hoy cumple años (solo sí/no). Ausente en APIs anteriores. */
+  isBirthday?: boolean;
 }
+
+/** Por qué el servidor no reconoció el rostro de la foto. */
+export type AttendanceIdentifyMissReason =
+  | 'disabled'
+  | 'no_face'
+  | 'no_match'
+  | 'ambiguous'
+  | 'unavailable'
+  | 'unsupported_image';
+
+/** Respuesta de reconocer por el rostro: lo mismo que la búsqueda por número
+ *  cuando lo reconoce; si no, el motivo. */
+export type AttendanceIdentifyResponse =
+  | ({ matched: true; similarity?: number } & AttendanceLookupResponse)
+  | { matched: false; reason?: AttendanceIdentifyMissReason };
 
 /** Movimiento registrado por el checador del POS. */
 export interface AttendanceEventResponse {

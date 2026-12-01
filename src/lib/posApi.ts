@@ -66,6 +66,7 @@ import type {
   ReceiveTransferPayload,
   BranchInventoryMovementList,
   AttendanceLookupResponse,
+  AttendanceIdentifyResponse,
   AttendanceEventResponse,
   GlobalDayStatusRow,
   GlobalPreview,
@@ -1482,6 +1483,25 @@ class PosApi {
   ): Promise<AttendanceLookupResponse> {
     const { data } = await api.get('/pos/attendance/lookup', {
       params: { employeeNumber, ...(branchId ? { branchId } : {}) },
+    });
+    return data;
+  }
+
+  /** Reconoce por el ROSTRO a quien va a checar (solo cajas con el
+   *  reconocimiento encendido; en las demás contesta matched=false con motivo
+   *  'disabled'). La foto de este intento no se guarda: la de la checada se
+   *  sube al registrar. */
+  async identifyAttendanceFace(
+    photo: Blob,
+    branchId?: string,
+  ): Promise<AttendanceIdentifyResponse> {
+    const form = new FormData();
+    // La sucursal va en el cuerpo (solo cuenta en modo staff; con la licencia
+    // de la caja el servidor toma la suya).
+    if (branchId) form.append('branchId', branchId);
+    form.append('photo', photo, 'foto.jpg');
+    const { data } = await api.post('/pos/attendance/identify', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
     });
     return data;
   }

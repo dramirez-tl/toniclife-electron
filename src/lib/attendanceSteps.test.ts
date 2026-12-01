@@ -1,0 +1,107 @@
+// Checador de la caja: un paso por día con su hora, y qué pasa cuando el
+// rostro no se reconoce (1-dic-2026, Sistemas: "la función que tiene el
+// checador de la app, que también la tenga el Checador del POS").
+import { describe, expect, it } from 'vitest';
+import {
+  ATTENDANCE_STEPS,
+  allStepsDone,
+  faceMiss,
+  highlightedStep,
+  hour12,
+  stepsDoneToday,
+} from './attendanceSteps';
+
+describe('hour12', () => {
+  it('pasa la hora local del servidor (24 h) a a.m. / p.m.', () => {
+    expect(hour12('09:02:11')).toBe('9:02 a.m.');
+    expect(hour12('00:05:00')).toBe('12:05 a.m.');
+    expect(hour12('12:00:00')).toBe('12:00 p.m.');
+    expect(hour12('18:34:59')).toBe('6:34 p.m.');
+    expect(hour12('23:59')).toBe('11:59 p.m.');
+  });
+
+  it('sin hora legible no inventa una', () => {
+    expect(hour12(undefined)).toBe('--:--');
+    expect(hour12(null)).toBe('--:--');
+    expect(hour12('')).toBe('--:--');
+    expect(hour12('25:00:00')).toBe('--:--');
+  });
+});
+
+describe('stepsDoneToday', () => {
+  it('cada paso registrado hoy queda con su hora', () => {
+    const done = stepsDoneToday({
+      lastEvent: null,
+      todayEvents: [
+        { eventType: 'check_in', occurredAt: 'x', localTime: '09:03:00' },
+        { eventType: 'break_out', occurredAt: 'x', localTime: '14:01:00' },
+      ],
+    });
+    expect(done).toEqual({ check_in: '09:03:00', break_out: '14:01:00' });
+    expect(allStepsDone(done)).toBe(false);
+  });
+
+  it('si hubiera dos del mismo tipo cuenta el primero', () => {
+    const done = stepsDoneToday({
+      lastEvent: null,
+      todayEvents: [
+        { eventType: 'check_in', occurredAt: 'x', localTime: '09:03:00' },
+        { eventType: 'check_in', occurredAt: 'x', localTime: '09:40:00' },
+      ],
+    });
+    expect(done.check_in).toBe('09:03:00');
+  });
+
+  it('con un servidor anterior (sin todayEvents) usa el último movimiento', () => {
+    expect(
+      stepsDoneToday({
+        lastEvent: { eventType: 'check_in', occurredAt: 'x', localTime: '08:59:00' },
+      }),
+    ).toEqual({ check_in: '08:59:00' });
+    expect(stepsDoneToday({ lastEvent: null })).toEqual({});
+  });
+
+  it('con los cuatro pasos ya no queda nada por registrar', () => {
+    const done = stepsDoneToday({
+      lastEvent: null,
+      todayEvents: ATTENDANCE_STEPS.map((eventType, i) => ({
+        eventType,
+        occurredAt: 'x',
+        localTime: `1${i}:00:00`,
+      })),
+    });
+    expect(allStepsDone(done)).toBe(true);
+    expect(highlightedStep('check_out', done)).toBeNull();
+  });
+});
+
+describe('highlightedStep', () => {
+  it('resalta el sugerido por el servidor si sigue pendiente', () => {
+    expect(highlightedStep('break_out', { check_in: '09:00:00' })).toBe('break_out');
+  });
+
+  it('si el sugerido ya está registrado, resalta el primero pendiente', () => {
+    expect(highlightedStep('check_in', { check_in: '09:00:00' })).toBe('break_out');
+    expect(highlightedStep(undefined, {})).toBe('check_in');
+  });
+});
+
+describe('faceMiss', () => {
+  it('sin rostro en la foto se toma otra (no se pide número todavía)', () => {
+    expect(faceMiss('no_face').retake).toBe(true);
+    expect(faceMiss('unsupported_image').retake).toBe(true);
+  });
+
+  it('si no lo reconoce, pide el número y dice que sirve el del checador anterior', () => {
+    for (const reason of ['no_match', 'ambiguous', 'unavailable'] as const) {
+      const r = faceMiss(reason);
+      expect(r.retake).toBe(false);
+      expect(r.message).toContain('checador anterior');
+    }
+  });
+
+  it('con el reconocimiento apagado en esa caja pide el número sin aviso', () => {
+    expect(faceMiss('disabled')).toEqual({ retake: false, message: null });
+    expect(faceMiss(undefined)).toEqual({ retake: false, message: null });
+  });
+});

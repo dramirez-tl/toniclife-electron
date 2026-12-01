@@ -53,6 +53,8 @@ export interface StoredSession {
     /** Checador de asistencia habilitado en esta terminal (rollout terminal por
      *  terminal desde /admin/sistema). undefined = APAGADO (fail-closed). */
     attendanceEnabled?: boolean;
+    /** El Checador de esta caja reconoce por el rostro. undefined = APAGADO. */
+    faceRecognitionEnabled?: boolean;
   };
 }
 
@@ -128,6 +130,9 @@ export interface TerminalLicenseInfo {
   /** Checador de asistencia habilitado en esta terminal (rollout por terminal);
    *  undefined en APIs viejas = false (fail-closed: el botón no se muestra). */
   attendanceEnabled?: boolean;
+  /** El Checador de esta caja reconoce por el rostro (interruptor por caja en el
+   *  admin). undefined en APIs viejas = false: se checa con número. */
+  faceRecognitionEnabled?: boolean;
   serverTime: string;
 }
 
@@ -145,6 +150,9 @@ export interface HeartbeatResponse {
   /** Checador de asistencia habilitado en esta terminal (rollout por terminal);
    *  undefined en APIs viejas = false (fail-closed: el botón no se muestra). */
   attendanceEnabled?: boolean;
+  /** El Checador de esta caja reconoce por el rostro (interruptor por caja en el
+   *  admin). undefined en APIs viejas = false: se checa con número. */
+  faceRecognitionEnabled?: boolean;
   /** Bloqueo por conteo de inventario (respaldo del socket — dictamen 2.1.5). */
   posInventoryLocked?: boolean;
   /** Leyenda a mostrar cuando posInventoryLocked=true. */

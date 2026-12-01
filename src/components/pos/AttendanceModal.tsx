@@ -3,11 +3,16 @@
 // Flujo tipo kiosco (la terminal queda disponible para el siguiente empleado):
 //   1) Se enciende la webcam y se muestra el preview (sin cámara no se puede
 //      checar: la foto es la evidencia del registro).
-//   2) El empleado teclea su NÚMERO de empleado y presiona Enter: la API lo
-//      resuelve, devuelve su último toque del día y el tipo SUGERIDO.
+//   2) Quién es:
+//      - Caja con el RECONOCIMIENTO DE ROSTRO encendido (2.5.0, como la app de
+//        las tabletas): «Tomar foto» → el servidor dice quién es. Si no lo
+//        reconoce (no tiene foto en su expediente, no se ve el rostro…) se
+//        pide el número.
+//      - Las demás (y el modo staff): el empleado teclea su NÚMERO y Enter.
+//      El número puede ser el de empleado o el del CHECADOR ANTERIOR.
 //   3) Cuatro botones grandes (Entrada / Salida a comer / Regreso de comer /
-//      Salida). Al tocar uno se captura el cuadro de la cámara y se envía como
-//      multipart junto con el evento.
+//      Salida). Cada paso va UNA vez al día: el que ya se registró queda
+//      apagado con su hora. Al tocar uno se envía con la foto.
 //   4) Pantalla de éxito 4 s (foto, nombre, hora local de la API) y se limpia.
 //
 // La sucursal REAL la resuelve el servidor (device token de la licencia); el
@@ -29,6 +34,10 @@ import {
   CheckCircle2,
   AlertTriangle,
   WifiOff,
+  ScanFace,
+  UserX,
+  Info,
+  Check,
   type LucideIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -44,7 +53,13 @@ import {
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { posApi } from '@/lib/posApi';
-import { formatTime } from '@/lib/date';
+import {
+  allStepsDone,
+  faceMiss,
+  highlightedStep,
+  hour12,
+  stepsDoneToday,
+} from '@/lib/attendanceSteps';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import type {
   AttendanceEventType,
@@ -74,11 +89,9 @@ const EVENT_OPTIONS: {
 /** Duración de la pantalla de éxito antes de limpiar para el siguiente. */
 const SUCCESS_MS = 4_000;
 
-/** 'HH:MM:SS' → 'HH:MM' (la API manda la hora local ya materializada). */
-function hhmm(localTime?: string): string {
-  if (!localTime) return '--:--';
-  return localTime.slice(0, 5);
-}
+/** Si alguien ya identificado se va sin checar, su nombre no se queda en
+ *  pantalla para el siguiente (igual que en la app de las tabletas). */
+const IDLE_MS = 40_000;
 
 /** data: URL → Blob sin pasar por fetch() (la CSP del build no permite blob:
  *  ni peticiones a data:). */
@@ -102,17 +115,26 @@ function apiMessage(err: unknown, fallback: string): string {
   return msg || e.message || fallback;
 }
 
+/** Código de error de la API (p. ej. ATTENDANCE_ALREADY_REGISTERED_TODAY). */
+function apiCode(err: unknown): string | null {
+  const e = err as { response?: { data?: { code?: string } } };
+  return e.response?.data?.code ?? null;
+}
+
 interface AttendanceModalProps {
   isOpen: boolean;
   onClose: () => void;
   /** Sucursal EFECTIVA que opera la terminal (incluye el modo staff). */
   branch: { id: string; code: string; name: string; timezone?: string };
+  /** Esta caja reconoce por el rostro (interruptor por caja en el admin). */
+  faceRecognition?: boolean;
 }
 
 export function AttendanceModal({
   isOpen,
   onClose,
   branch,
+  faceRecognition = false,
 }: AttendanceModalProps) {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -129,6 +151,17 @@ export function AttendanceModal({
     event: AttendanceEventResponse;
     photo: string;
   } | null>(null);
+  /** 'photo' = primero se intenta por el rostro; 'number' = se teclea. */
+  const [mode, setMode] = useState<'photo' | 'number'>(
+    faceRecognition ? 'photo' : 'number',
+  );
+  /** La foto con la que se reconoció a la persona: con ESA se registra. */
+  const [shot, setShot] = useState<string | null>(null);
+  const [identifying, setIdentifying] = useState(false);
+  /** A la persona en pantalla la reconoció el servidor por su rostro. */
+  const [byFace, setByFace] = useState(false);
+  /** Aviso azul: por qué se está pidiendo el número. */
+  const [notice, setNotice] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -137,7 +170,7 @@ export function AttendanceModal({
 
   const { status } = useConnectionStatus();
   const offline = status === 'offline';
-  const busy = looking || saving !== null;
+  const busy = looking || identifying || saving !== null;
 
   /** Apaga la cámara (libera el led/dispositivo al cerrar el modal). */
   const stopCamera = useCallback(() => {
@@ -289,7 +322,12 @@ export function AttendanceModal({
     setSaving(null);
     setError(null);
     setSuccess(null);
-  }, [isOpen]);
+    setShot(null);
+    setIdentifying(false);
+    setByFace(false);
+    setNotice(null);
+    setMode(faceRecognition ? 'photo' : 'number');
+  }, [isOpen, faceRecognition]);
 
   // El temporizador de la pantalla de éxito muere con el componente.
   useEffect(
@@ -299,6 +337,17 @@ export function AttendanceModal({
     [],
   );
 
+  /** El foco va a lo que sigue: «Tomar foto» o el número. */
+  const focusNext = useCallback((next: 'photo' | 'number') => {
+    window.setTimeout(() => {
+      if (next === 'photo') {
+        document.getElementById('attendance-take-photo')?.focus();
+      } else {
+        inputRef.current?.focus();
+      }
+    }, 50);
+  }, []);
+
   /** Deja la pantalla lista para el siguiente empleado. */
   const resetForNext = useCallback(() => {
     if (successTimerRef.current) window.clearTimeout(successTimerRef.current);
@@ -307,8 +356,48 @@ export function AttendanceModal({
     setLookup(null);
     setEmployeeNumber('');
     setError(null);
-    window.setTimeout(() => inputRef.current?.focus(), 50);
-  }, []);
+    setShot(null);
+    setByFace(false);
+    setNotice(null);
+    const next = faceRecognition ? 'photo' : 'number';
+    setMode(next);
+    focusNext(next);
+  }, [faceRecognition, focusNext]);
+
+  // Alguien ya identificado que se va sin checar: a los 40 s se limpia, para
+  // que el siguiente no cheque a su nombre.
+  useEffect(() => {
+    if (!isOpen || !lookup || success) return;
+    const timer = window.setTimeout(() => {
+      if (!saving) resetForNext();
+    }, IDLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, lookup, success, saving, resetForNext]);
+
+  /** Pasa a teclear el número (con el motivo, si lo hay). */
+  const goToNumber = useCallback(
+    (why: string | null = null) => {
+      setLookup(null);
+      setByFace(false);
+      setShot(null);
+      setError(null);
+      setNotice(why);
+      setMode('number');
+      focusNext('number');
+    },
+    [focusNext],
+  );
+
+  const goToPhoto = useCallback(() => {
+    setLookup(null);
+    setByFace(false);
+    setShot(null);
+    setError(null);
+    setNotice(null);
+    setEmployeeNumber('');
+    setMode('photo');
+    focusNext('photo');
+  }, [focusNext]);
 
   const handleClose = () => {
     if (busy) return;
@@ -327,6 +416,7 @@ export function AttendanceModal({
     setLooking(true);
     setError(null);
     setLookup(null);
+    setByFace(false);
     try {
       const result = await posApi.lookupAttendanceEmployee(number, branch.id);
       setLookup(result);
@@ -353,14 +443,61 @@ export function AttendanceModal({
     return canvas.toDataURL('image/jpeg', 0.8);
   };
 
-  /** Registra el toque elegido con la foto del momento. */
+  /** «Tomar foto»: toma la foto y le pregunta al servidor de quién es ese
+   *  rostro. Si lo reconoce, ya no hace falta número. */
+  const handleTakePhoto = async () => {
+    if (busy || lookup) return;
+    if (offline) {
+      setError('Sin conexión con el servidor: no se puede checar.');
+      return;
+    }
+    const photo = capturePhoto();
+    if (!photo) {
+      setError(
+        'La cámara aún no está lista. Espera un momento e intenta de nuevo.',
+      );
+      return;
+    }
+    setIdentifying(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await posApi.identifyAttendanceFace(
+        dataUrlToBlob(photo),
+        branch.id,
+      );
+      if (result.matched) {
+        setShot(photo);
+        setByFace(true);
+        setLookup(result);
+        return;
+      }
+      const miss = faceMiss(result.reason);
+      if (miss.retake) {
+        setError(miss.message);
+        focusNext('photo');
+      } else {
+        goToNumber(miss.message);
+      }
+    } catch (err) {
+      // El reconocimiento falló (red, servidor): se sigue con el número.
+      goToNumber(
+        `${apiMessage(err, 'No se pudo reconocer tu rostro en este momento')}. Teclea tu número de empleado o el del checador anterior.`,
+      );
+    } finally {
+      setIdentifying(false);
+    }
+  };
+
+  /** Registra el toque elegido. Si se reconoció por el rostro, con ESA foto;
+   *  si no, con la del momento. */
   const handleRegister = async (eventType: AttendanceEventType) => {
     if (!lookup || busy) return;
     if (offline) {
       setError('Sin conexión con el servidor: no se puede checar.');
       return;
     }
-    const photo = capturePhoto();
+    const photo = (byFace ? shot : null) ?? capturePhoto();
     if (!photo) {
       const message =
         'La cámara aún no está lista. Espera un momento e intenta de nuevo.';
@@ -374,11 +511,16 @@ export function AttendanceModal({
       const form = new FormData();
       form.append('employeeNumber', lookup.employee.employeeNumber);
       form.append('eventType', eventType);
+      // Cómo se supo quién es. Solo en cajas que reconocen rostros (las demás
+      // no lo mandan: así nació la ruta y un servidor anterior no lo conoce).
+      if (faceRecognition) {
+        form.append('identifiedBy', byFace ? 'face' : 'number');
+      }
       form.append('photo', dataUrlToBlob(photo), 'foto.jpg');
       const event = await posApi.registerAttendance(form, branch.id);
       setSuccess({ event, photo });
       toast.success(
-        `${ATTENDANCE_EVENT_LABELS[event.eventType]} registrada — ${hhmm(
+        `${ATTENDANCE_EVENT_LABELS[event.eventType]} registrada — ${hour12(
           event.localTime,
         )}`,
         { description: event.employee.name ?? event.employee.employeeNumber },
@@ -388,6 +530,19 @@ export function AttendanceModal({
       const message = apiMessage(err, 'No se pudo registrar el movimiento');
       setError(message);
       toast.error(message);
+      // Ese paso ya estaba registrado hoy (otra caja, el checador de tableta):
+      // se vuelve a leer el día para que los botones digan la verdad.
+      if (apiCode(err) === 'ATTENDANCE_ALREADY_REGISTERED_TODAY') {
+        try {
+          const fresh = await posApi.lookupAttendanceEmployee(
+            lookup.employee.employeeNumber,
+            branch.id,
+          );
+          setLookup(fresh);
+        } catch {
+          /* se queda el aviso del servidor */
+        }
+      }
     } finally {
       setSaving(null);
     }
@@ -396,6 +551,12 @@ export function AttendanceModal({
   const otherBranch =
     !!lookup?.employee.branchId && lookup.employee.branchId !== branch.id;
   const canCheck = !!stream && !cameraError && !offline;
+  /** Lo que ya registró hoy (cada paso va una vez al día). */
+  const done = lookup ? stepsDoneToday(lookup) : {};
+  const nothingLeft = !!lookup && allStepsDone(done);
+  const highlighted = lookup
+    ? highlightedStep(lookup.suggestedType, done)
+    : null;
 
   return (
     <Dialog
@@ -405,7 +566,9 @@ export function AttendanceModal({
       }}
     >
       <DialogContent
-        className="max-w-3xl max-h-[92vh] overflow-y-auto gap-0 p-0 rounded-2xl"
+        // sm:max-w-3xl: el diálogo base trae sm:max-w-lg y un max-w-3xl a secas
+        // no lo vence (el Checador se veía de 512 px y los botones cortaban su texto).
+        className="max-w-3xl sm:max-w-3xl max-h-[92vh] overflow-y-auto gap-0 p-0 rounded-2xl"
         showCloseButton={false}
         onInteractOutside={(e) => {
           if (busy) e.preventDefault();
@@ -414,10 +577,10 @@ export function AttendanceModal({
           if (busy) e.preventDefault();
         }}
         onOpenAutoFocus={(e) => {
-          // Kiosco: el foco va al número de empleado, no al botón de cerrar
-          // (que en este modal es el primer elemento enfocable del DOM).
+          // Kiosco: el foco va a «Tomar foto» o al número de empleado, no al
+          // botón de cerrar (el primer elemento enfocable del DOM).
           e.preventDefault();
-          window.setTimeout(() => inputRef.current?.focus(), 0);
+          focusNext(faceRecognition ? 'photo' : 'number');
         }}
       >
         {/* Header */}
@@ -535,7 +698,7 @@ export function AttendanceModal({
                   {success.event.employee.name ?? success.event.employee.employeeNumber}
                 </div>
                 <div className="font-mono text-3xl font-bold tabular-nums text-emerald-800">
-                  {hhmm(success.event.localTime)}
+                  {hour12(success.event.localTime)}
                 </div>
                 <div className="text-[11px] text-muted-foreground">
                   {success.event.branch.name} · {success.event.localDate} ·{' '}
@@ -557,59 +720,151 @@ export function AttendanceModal({
               </div>
             ) : (
               <>
-                <div className="space-y-1.5">
-                  <Label htmlFor="attendance-number">
-                    Número de empleado
-                  </Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="attendance-number"
-                      ref={inputRef}
-                      autoFocus
-                      autoComplete="off"
-                      inputMode="text"
-                      placeholder="Ej. 1234"
-                      value={employeeNumber}
-                      onChange={(e) => {
-                        setEmployeeNumber(e.target.value);
-                        if (lookup) setLookup(null);
-                        if (error) setError(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleLookup();
-                        }
-                      }}
-                      className="h-11 text-lg font-semibold tracking-wide"
-                      disabled={looking || saving !== null}
-                    />
+                {/* Primero por el rostro (cajas con el reconocimiento encendido). */}
+                {mode === 'photo' && !lookup && (
+                  <div className="space-y-2.5">
                     <Button
-                      className="h-11"
-                      onClick={() => void handleLookup()}
-                      disabled={!employeeNumber.trim() || busy}
+                      id="attendance-take-photo"
+                      className="h-16 w-full gap-2 rounded-xl text-base font-bold"
+                      onClick={() => void handleTakePhoto()}
+                      disabled={!canCheck || busy}
                     >
-                      {looking ? (
-                        <Loader2 className="size-4 animate-spin" />
+                      {identifying ? (
+                        <Loader2 className="size-5 animate-spin" />
                       ) : (
-                        <Search className="size-4" />
+                        <ScanFace className="size-5" />
                       )}
-                      Buscar
+                      {identifying ? 'Reconociendo tu rostro…' : 'Tomar foto'}
+                    </Button>
+                    <p className="text-xs text-muted-foreground">
+                      Colócate frente a la cámara, con el rostro dentro del
+                      óvalo, y presiona <b>Tomar foto</b> (o <b>Enter</b>). Si
+                      te reconocemos por tu rostro, no necesitas número.
+                    </p>
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      className="h-auto p-0 text-xs"
+                      onClick={() => goToNumber()}
+                      disabled={busy}
+                    >
+                      Checar con mi número
                     </Button>
                   </div>
-                </div>
+                )}
+
+                {mode === 'number' && (
+                  <div className="space-y-1.5">
+                    {notice && (
+                      <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-800">
+                        <Info className="mt-px size-4 shrink-0" />
+                        <span>{notice}</span>
+                      </div>
+                    )}
+                    <Label htmlFor="attendance-number">
+                      Número de empleado
+                    </Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="attendance-number"
+                        ref={inputRef}
+                        autoFocus
+                        autoComplete="off"
+                        inputMode="text"
+                        placeholder="Ej. 1234"
+                        value={employeeNumber}
+                        onChange={(e) => {
+                          setEmployeeNumber(e.target.value);
+                          if (lookup) setLookup(null);
+                          if (error) setError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleLookup();
+                          }
+                        }}
+                        className="h-11 text-lg font-semibold tracking-wide"
+                        disabled={looking || saving !== null}
+                      />
+                      <Button
+                        className="h-11"
+                        onClick={() => void handleLookup()}
+                        disabled={!employeeNumber.trim() || busy}
+                      >
+                        {looking ? (
+                          <Loader2 className="size-4 animate-spin" />
+                        ) : (
+                          <Search className="size-4" />
+                        )}
+                        Buscar
+                      </Button>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      También sirve tu número del checador anterior.
+                    </p>
+                    {faceRecognition && !lookup && (
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="h-auto p-0 text-xs"
+                        onClick={goToPhoto}
+                        disabled={busy}
+                      >
+                        Reconocerme por mi rostro
+                      </Button>
+                    )}
+                  </div>
+                )}
 
                 {lookup && (
                   <div className="space-y-1 rounded-lg border bg-muted/40 px-3 py-2.5">
-                    <div className="text-sm font-bold text-foreground">
-                      {lookup.employee.name ?? lookup.employee.employeeNumber}
+                    <div className="flex items-center gap-3">
+                      {byFace && shot && (
+                        <img
+                          src={shot}
+                          alt="Tu foto"
+                          className="size-12 shrink-0 rounded-lg border object-cover"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-bold text-foreground">
+                          {lookup.employee.name ??
+                            lookup.employee.employeeNumber}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          No. {lookup.employee.employeeNumber}
+                          {lookup.employee.branchName
+                            ? ` · ${lookup.employee.branchName}`
+                            : ''}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
-                      No. {lookup.employee.employeeNumber}
-                      {lookup.employee.branchName
-                        ? ` · ${lookup.employee.branchName}`
-                        : ''}
-                    </div>
+                    {byFace && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                          <ScanFace className="size-3.5 shrink-0" />
+                          Te reconocimos por tu rostro
+                        </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 gap-1 text-xs"
+                          onClick={() =>
+                            goToNumber(
+                              'Teclea tu número de empleado o el del checador anterior.',
+                            )
+                          }
+                          disabled={busy}
+                        >
+                          <UserX className="size-3.5" />
+                          No soy yo
+                        </Button>
+                      </div>
+                    )}
                     {otherBranch && (
                       <div className="flex items-center gap-1 text-[11px] font-medium text-amber-700">
                         <AlertTriangle className="size-3 shrink-0" />
@@ -617,25 +872,11 @@ export function AttendanceModal({
                       </div>
                     )}
                     <div className="text-[11px] text-muted-foreground">
-                      {lookup.lastEvent ? (
-                        <>
-                          Último movimiento de hoy:{' '}
-                          <span className="font-semibold text-foreground">
-                            {ATTENDANCE_EVENT_LABELS[
-                              lookup.lastEvent.eventType
-                            ] ?? lookup.lastEvent.eventType}
-                          </span>{' '}
-                          a las{' '}
-                          {hhmm(lookup.lastEvent.localTime) !== '--:--'
-                            ? hhmm(lookup.lastEvent.localTime)
-                            : formatTime(
-                                lookup.lastEvent.occurredAt,
-                                branch.timezone,
-                              )}
-                        </>
-                      ) : (
-                        'Sin movimientos registrados hoy.'
-                      )}
+                      {nothingLeft
+                        ? 'Hoy ya registraste tus cuatro movimientos.'
+                        : lookup.lastEvent
+                          ? 'Toca el movimiento que sigue. Los que ya registraste hoy traen su hora.'
+                          : 'Sin movimientos registrados hoy.'}
                     </div>
                   </div>
                 )}
@@ -643,7 +884,8 @@ export function AttendanceModal({
                 {lookup && (
                   <div className="grid grid-cols-2 gap-2">
                     {EVENT_OPTIONS.map(({ type, label, Icon }) => {
-                      const suggested = lookup.suggestedType === type;
+                      const doneAt = done[type];
+                      const suggested = !doneAt && highlighted === type;
                       return (
                         <Button
                           key={type}
@@ -652,20 +894,31 @@ export function AttendanceModal({
                             'h-20 flex-col gap-1.5 rounded-xl text-sm font-semibold',
                             suggested &&
                               'ring-2 ring-primary/40 ring-offset-1',
+                            // Paso ya registrado hoy: apagado, en verde y con su hora.
+                            doneAt &&
+                              'border-emerald-300 bg-emerald-50 text-emerald-800 disabled:opacity-100',
                           )}
-                          disabled={!canCheck || busy}
+                          disabled={!!doneAt || !canCheck || busy}
                           onClick={() => void handleRegister(type)}
                         >
                           {saving === type ? (
                             <Loader2 className="size-6 animate-spin" />
+                          ) : doneAt ? (
+                            <Check className="size-6" />
                           ) : (
                             <Icon className="size-6" />
                           )}
                           {label}
-                          {suggested && (
-                            <span className="text-[10px] font-normal opacity-80">
-                              sugerido
+                          {doneAt ? (
+                            <span className="text-[11px] font-bold tabular-nums">
+                              {hour12(doneAt)}
                             </span>
+                          ) : (
+                            suggested && (
+                              <span className="text-[10px] font-normal opacity-80">
+                                sugerido
+                              </span>
+                            )
                           )}
                         </Button>
                       );
@@ -673,7 +926,13 @@ export function AttendanceModal({
                   </div>
                 )}
 
-                {!lookup && !error && (
+                {nothingLeft && (
+                  <Button variant="outline" size="sm" onClick={resetForNext}>
+                    Listo — siguiente empleado
+                  </Button>
+                )}
+
+                {mode === 'number' && !lookup && !error && !notice && (
                   <p className="text-xs text-muted-foreground">
                     Teclea tu número de empleado y presiona <b>Enter</b>. Luego
                     elige el movimiento: entrada, salida a comer, regreso o
@@ -688,7 +947,7 @@ export function AttendanceModal({
                   </div>
                 )}
 
-                {lookup && !canCheck && !offline && (
+                {(lookup || mode === 'photo') && !canCheck && !offline && (
                   <p className="text-[11px] font-medium text-amber-700">
                     Sin cámara no se puede registrar el movimiento.
                   </p>
