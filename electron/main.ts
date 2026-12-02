@@ -88,6 +88,12 @@ let mainWindow: BrowserWindow | null = null;
 // espera a nada y la copia sobrante desaparece sin llegar a pintar ventana.
 // Ademas whenReady queda condicionado al candado (cinturon doble).
 const gotInstanceLock = app.requestSingleInstanceLock();
+
+// Checador (2.5.2): el detector de rostros del navegador, para revisar que la
+// foto de la checada traiga un rostro, como la app de las tabletas. Se enciende
+// SOLO esa funcion (no las demas funciones experimentales del navegador). Si el
+// equipo no la tiene, el Checador sigue igual que antes.
+app.commandLine.appendSwitch('enable-blink-features', 'FaceDetector');
 if (!gotInstanceLock) {
   app.exit(0);
 } else {

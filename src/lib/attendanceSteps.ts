@@ -110,3 +110,82 @@ export function faceMiss(reason: AttendanceIdentifyMissReason | undefined): {
       return { retake: false, message: null };
   }
 }
+
+// ---------------------------------------------------------------------------
+// 2.5.2: lo que faltaba para quedar como la app de las tabletas
+// ---------------------------------------------------------------------------
+
+/** Tope del número de empleado en el servidor. */
+export const EMPLOYEE_NUMBER_MAX = 30;
+
+/**
+ * Lo que trae el código de barras de la credencial: el NÚMERO DE EMPLEADO (por
+ * ejemplo EXT-0003 o NOI-436), el mismo que se puede teclear. Devuelve el
+ * número listo para buscarse (recortado y en mayúsculas) o null si lo leído no
+ * es un número de empleado (p. ej. el QR de la credencial, que lleva al sitio
+ * web). Misma regla que la app (credential_code.dart).
+ */
+export function parseCredentialCode(raw: string | null | undefined): string | null {
+  const text = (raw ?? '').trim().toUpperCase();
+  if (!text || text.length > EMPLOYEE_NUMBER_MAX) return null;
+  return /^[A-Z0-9._-]+$/.test(text) ? text : null;
+}
+
+/**
+ * ¿Lo escribió el LECTOR de códigos de la caja? Un lector "teclea" todo de
+ * golpe (pocos milisegundos entre teclas); una persona no. `gapsMs` son los
+ * intervalos entre una tecla y la siguiente. Se piden al menos 4 caracteres
+ * para no confundir dos teclas rápidas con un lector.
+ */
+export function looksLikeScan(gapsMs: readonly number[]): boolean {
+  if (gapsMs.length < 3) return false;
+  const slowest = Math.max(...gapsMs);
+  const average = gapsMs.reduce((a, b) => a + b, 0) / gapsMs.length;
+  return slowest <= 60 && average <= 35;
+}
+
+/** Cuántas fotos seguidas sin rostro se piden repetir antes de dejar pasar. */
+export const FACE_RETRY_LIMIT = 3;
+
+/**
+ * Qué hacer con la foto según los rostros que vio el detector del equipo.
+ *  - `faces` null: este equipo no puede revisarla → pasa (no se bloquea una
+ *    caja por no tener detector).
+ *  - 1 o más: pasa (atrás puede salir la fila).
+ *  - 0: se pide repetir la foto. A diferencia de la tableta, a la tercera foto
+ *    seguida sin rostro se deja pasar con aviso: el detector de Windows no es
+ *    el de la tableta y una caja no se debe quedar sin poder checar.
+ */
+export function faceGate(
+  faces: number | null,
+  attemptsWithoutFace: number,
+): 'pass' | 'retake' | 'pass_unseen' {
+  if (faces === null || faces >= 1) return 'pass';
+  return attemptsWithoutFace + 1 >= FACE_RETRY_LIMIT ? 'pass_unseen' : 'retake';
+}
+
+/** "1 rostro detectado" / "3 rostros detectados"; '' si no se revisó. */
+export function facesLabel(faces: number | null): string {
+  if (faces === null || faces < 1) return '';
+  return faces === 1 ? '1 rostro detectado' : `${faces} rostros detectados`;
+}
+
+/** Decoración por temporada (misma regla que la app): Navidad del 1 de
+ *  diciembre al 6 de enero. */
+export type Season = 'christmas' | null;
+
+export function seasonOn(day: Date): Season {
+  const month = day.getMonth() + 1;
+  if (month === 12) return 'christmas';
+  if (month === 1 && day.getDate() <= 6) return 'christmas';
+  return null;
+}
+
+/** Cómo se supo quién checa (lo guarda el servidor en la checada). */
+export function identifiedByOf(flags: {
+  byFace: boolean;
+  byCredential: boolean;
+}): 'face' | 'credential' | 'number' {
+  if (flags.byFace) return 'face';
+  return flags.byCredential ? 'credential' : 'number';
+}
