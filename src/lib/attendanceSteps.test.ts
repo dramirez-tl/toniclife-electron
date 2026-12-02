@@ -16,6 +16,7 @@ import {
   highlightedStep,
   hour12,
   stepsDoneToday,
+  withoutPhotoRejected,
 } from './attendanceSteps';
 
 describe('hour12', () => {
@@ -147,6 +148,15 @@ describe('credencial leída con el lector de la caja', () => {
     expect(identifiedByOf({ byFace: true, byCredential: false })).toBe('face');
     expect(identifiedByOf({ byFace: false, byCredential: true })).toBe('credential');
     expect(identifiedByOf({ byFace: false, byCredential: false })).toBe('number');
+  });
+
+  it('una checada sin foto rechazada con 400 = el servidor aún no la acepta', () => {
+    expect(withoutPhotoRejected(400, true)).toBe(true);
+    // Con foto, un 400 es otro problema y se muestra lo que diga el servidor.
+    expect(withoutPhotoRejected(400, false)).toBe(false);
+    // Ya registrado hoy (409), sin red (sin estado)...
+    expect(withoutPhotoRejected(409, true)).toBe(false);
+    expect(withoutPhotoRejected(undefined, true)).toBe(false);
   });
 });
 

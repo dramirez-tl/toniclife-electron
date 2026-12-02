@@ -32,6 +32,14 @@
 //   - Cumpleaños (confeti, letrero, gorro y musiquita) y luces de temporada.
 //   - «Repetir foto», «Cancelar» (no registra nada) y cuenta regresiva de la
 //     cancelación por inactividad.
+//
+// FOTO PRIMERO, SIEMPRE (Sistemas, 2-dic-2026: "el número de empleado solo debe
+// aparecer si no tiene cámara la computadora o si no detectó a la persona"):
+// el Checador abre en «Tomar foto» en todas las cajas. Con esa foto se intenta
+// reconocer a la persona (cajas con «Rostro» encendido) y con esa misma foto se
+// registra. El número (o la credencial) se pide solo si no se le reconoció, si
+// la caja no reconoce rostros o si la computadora no tiene cámara; en este
+// último caso la checada va SIN foto y el servidor la marca para RRHH.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -84,6 +92,7 @@ import {
   parseCredentialCode,
   seasonOn,
   stepsDoneToday,
+  withoutPhotoRejected,
   type Season,
 } from '@/lib/attendanceSteps';
 import {
@@ -138,6 +147,10 @@ const IDLE_MS = 40_000;
 
 /** Los últimos segundos antes de cancelar por inactividad se avisan. */
 const IDLE_WARN_MS = 10_000;
+
+/** Lo que se le dice a quien ya se tomó la foto y ahora debe identificarse. */
+const PHOTO_TAKEN_NOTICE =
+  'Ya tenemos tu foto. Ahora teclea tu número de empleado (también sirve el del checador anterior) o escanea tu credencial.';
 
 /** Mismo texto con el que el servidor dice que la foto no trae rostro. */
 const NO_FACE_MESSAGE =
@@ -199,13 +212,13 @@ export function AttendanceModal({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<{
     event: AttendanceEventResponse;
-    photo: string;
+    /** null = se checó sin foto (la computadora no tiene cámara). */
+    photo: string | null;
   } | null>(null);
-  /** 'photo' = primero se intenta por el rostro; 'number' = se teclea. */
-  const [mode, setMode] = useState<'photo' | 'number'>(
-    faceRecognition ? 'photo' : 'number',
-  );
-  /** La foto con la que se reconoció a la persona: con ESA se registra. */
+  /** 'photo' = se toma la foto (siempre lo primero); 'number' = se pide el
+   *  número porque no se reconoció a la persona. */
+  const [mode, setMode] = useState<'photo' | 'number'>('photo');
+  /** La foto tomada al principio: con ESA se registra, se reconozca o no. */
   const [shot, setShot] = useState<string | null>(null);
   const [identifying, setIdentifying] = useState(false);
   /** A la persona en pantalla la reconoció el servidor por su rostro. */
@@ -429,8 +442,8 @@ export function AttendanceModal({
     setIdleCancelled(false);
     setSettingsOpen(false);
     keyTimesRef.current = [];
-    setMode(faceRecognition ? 'photo' : 'number');
-  }, [isOpen, faceRecognition]);
+    setMode('photo');
+  }, [isOpen]);
 
   // El temporizador de la pantalla de éxito muere con el componente.
   useEffect(
@@ -443,11 +456,10 @@ export function AttendanceModal({
   /** El foco va a lo que sigue: «Tomar foto» o el número. */
   const focusNext = useCallback((next: 'photo' | 'number') => {
     window.setTimeout(() => {
-      if (next === 'photo') {
-        document.getElementById('attendance-take-photo')?.focus();
-      } else {
-        inputRef.current?.focus();
-      }
+      // Sin cámara no hay botón de foto: el foco va al número.
+      const button = document.getElementById('attendance-take-photo');
+      if (next === 'photo' && button) button.focus();
+      else inputRef.current?.focus();
     }, 50);
   }, []);
 
@@ -468,10 +480,9 @@ export function AttendanceModal({
     setFaceNote('');
     setIdleLeft(null);
     keyTimesRef.current = [];
-    const next = faceRecognition ? 'photo' : 'number';
-    setMode(next);
-    focusNext(next);
-  }, [faceRecognition, focusNext]);
+    setMode('photo');
+    focusNext('photo');
+  }, [focusNext]);
 
   // Alguien ya identificado que se va sin checar: a los 40 s se limpia, para
   // que el siguiente no cheque a su nombre.
@@ -509,15 +520,14 @@ export function AttendanceModal({
     saveCameraPrefs(next);
   };
 
-  /** Pasa a teclear el número (con el motivo, si lo hay). */
+  /** Pasa a teclear el número (con el motivo, si lo hay). La foto ya tomada
+   *  se conserva: con ella se registra. */
   const goToNumber = useCallback(
     (why: string | null = null) => {
       setLookup(null);
       setByFace(false);
-      setShot(null);
       setError(null);
       setByCredential(false);
-      setFaceNote('');
       setNotice(why);
       setMode('number');
       focusNext('number');
@@ -646,22 +656,30 @@ export function AttendanceModal({
         focusNext('photo');
         return;
       }
+      // La foto ya quedó tomada: con ESA se registra, se reconozca o no.
+      setShot(photo);
+      // Caja sin reconocimiento de rostro: sigue el número, sin mandar la foto
+      // a comparar.
+      if (!faceRecognition) {
+        goToNumber(PHOTO_TAKEN_NOTICE);
+        return;
+      }
       const result = await posApi.identifyAttendanceFace(
         dataUrlToBlob(photo),
         branch.id,
       );
       if (result.matched) {
-        setShot(photo);
         setByFace(true);
         setLookup(result);
         return;
       }
       const miss = faceMiss(result.reason);
       if (miss.retake) {
+        setShot(null);
         setError(miss.message);
         focusNext('photo');
       } else {
-        goToNumber(miss.message);
+        goToNumber(miss.message ?? PHOTO_TAKEN_NOTICE);
       }
     } catch (err) {
       // El reconocimiento falló (red, servidor): se sigue con el número.
@@ -673,16 +691,16 @@ export function AttendanceModal({
     }
   };
 
-  /** Registra el toque elegido. Si se reconoció por el rostro, con ESA foto;
-   *  si no, con la del momento. */
+  /** Registra el toque elegido con la foto tomada al principio. En una
+   *  computadora sin cámara se registra sin foto (lo marca el servidor). */
   const handleRegister = async (eventType: AttendanceEventType) => {
     if (!lookup || busy) return;
     if (offline) {
       setError('Sin conexión con el servidor: no se puede checar.');
       return;
     }
-    const photo = (byFace ? shot : null) ?? capturePhoto();
-    if (!photo) {
+    const photo = shot ?? (noCamera ? null : capturePhoto());
+    if (!photo && !noCamera) {
       const message =
         'La cámara aún no está lista. Espera un momento e intenta de nuevo.';
       setError(message);
@@ -694,13 +712,16 @@ export function AttendanceModal({
     try {
       // Con número o credencial la foto es la de este momento: debe traer un
       // rostro (la del reconocimiento ya se revisó al tomarla).
-      if (!byFace && !(await passesFaceCheck())) return;
+      if (!shot && !noCamera && !(await passesFaceCheck())) return;
       const form = new FormData();
       form.append('employeeNumber', lookup.employee.employeeNumber);
       form.append('eventType', eventType);
       // Cómo se supo quién es: rostro, credencial o número.
       form.append('identifiedBy', identifiedByOf({ byFace, byCredential }));
-      form.append('photo', dataUrlToBlob(photo), 'foto.jpg');
+      if (photo) form.append('photo', dataUrlToBlob(photo), 'foto.jpg');
+      // Sin cámara en el equipo: el servidor guarda la checada sin foto y lo
+      // deja anotado para Recursos Humanos.
+      else form.append('noCamera', 'true');
       const event = await posApi.registerAttendance(form, branch.id);
       setSuccess({ event, photo });
       toast.success(
@@ -711,7 +732,12 @@ export function AttendanceModal({
       );
       successTimerRef.current = window.setTimeout(resetForNext, SUCCESS_MS);
     } catch (err) {
-      const message = apiMessage(err, 'No se pudo registrar el movimiento');
+      const status = (err as { response?: { status?: number } }).response
+        ?.status;
+      // Un servidor anterior al cambio «sin cámara» rechaza la checada sin foto.
+      const message = withoutPhotoRejected(status, !photo)
+        ? 'El servidor todavía no acepta checadas sin foto. Avisa a Sistemas.'
+        : apiMessage(err, 'No se pudo registrar el movimiento');
       setError(message);
       toast.error(message);
       // Ese paso ya estaba registrado hoy (otra caja, el checador de tableta):
@@ -734,7 +760,14 @@ export function AttendanceModal({
 
   const otherBranch =
     !!lookup?.employee.branchId && lookup.employee.branchId !== branch.id;
-  const canCheck = !!stream && !cameraError && !offline;
+  /** La computadora no tiene cámara (o no respondió): se checa con número. */
+  const noCamera = !stream && !!cameraError;
+  const canTakePhoto = !!stream && !cameraError && !offline;
+  /** Se puede registrar: ya hay foto, hay cámara para tomarla, o no hay cámara. */
+  const canCheck = !offline && (!!shot || noCamera || (!!stream && !cameraError));
+  /** Lo que toca enseñar: la foto primero; el número solo sin cámara o si no
+   *  se reconoció a la persona. */
+  const effectiveMode: 'photo' | 'number' = noCamera ? 'number' : mode;
   /** Lo que ya registró hoy (cada paso va una vez al día). */
   const done = lookup ? stepsDoneToday(lookup) : {};
   const nothingLeft = !!lookup && allStepsDone(done);
@@ -764,7 +797,7 @@ export function AttendanceModal({
           // Kiosco: el foco va a «Tomar foto» o al número de empleado, no al
           // botón de cerrar (el primer elemento enfocable del DOM).
           e.preventDefault();
-          focusNext(faceRecognition ? 'photo' : 'number');
+          focusNext('photo');
         }}
       >
         {season === 'christmas' && <SeasonLights />}
@@ -869,9 +902,14 @@ export function AttendanceModal({
               )}
             </div>
             <p className="flex items-start gap-1 text-[11px] text-muted-foreground">
-              <Camera className="mt-px size-3 shrink-0" />
-              La foto se toma en el momento de checar y queda guardada en tu
-              registro de asistencia.
+              {noCamera ? (
+                <CameraOff className="mt-px size-3 shrink-0" />
+              ) : (
+                <Camera className="mt-px size-3 shrink-0" />
+              )}
+              {noCamera
+                ? 'Sin cámara en este equipo: tu registro se guarda sin foto y Recursos Humanos lo ve marcado así.'
+                : 'La foto se toma en el momento de checar y queda guardada en tu registro de asistencia.'}
             </p>
             {faceNote && (
               <p className="text-[11px] font-medium text-emerald-700">
@@ -919,11 +957,17 @@ export function AttendanceModal({
             {success ? (
               <div className="flex flex-col items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-5 text-center">
                 <div className="relative">
-                  <img
-                    src={success.photo}
-                    alt="Foto del registro"
-                    className="size-28 rounded-xl border-2 border-emerald-300 object-cover"
-                  />
+                  {success.photo ? (
+                    <img
+                      src={success.photo}
+                      alt="Foto del registro"
+                      className="size-28 rounded-xl border-2 border-emerald-300 object-cover"
+                    />
+                  ) : (
+                    <div className="flex size-28 items-center justify-center rounded-xl border-2 border-dashed border-emerald-300 text-emerald-700">
+                      <CameraOff className="size-8" />
+                    </div>
+                  )}
                   {lookup?.isBirthday && (
                     <PartyHat className="pointer-events-none absolute -top-8 left-1/2 w-12 -translate-x-1/2 -rotate-12" />
                   )}
@@ -945,9 +989,11 @@ export function AttendanceModal({
                   {success.event.branch.name} · {success.event.localDate} ·{' '}
                   {success.event.employee.employeeNumber}
                 </div>
-                {!success.event.photoUploaded && (
+                {(!success.event.photoUploaded || !success.photo) && (
                   <p className="text-[11px] font-medium text-amber-700">
-                    Tu registro quedó guardado, pero la foto no se pudo subir.
+                    {success.photo
+                      ? 'Tu registro quedó guardado, pero la foto no se pudo subir.'
+                      : 'Tu registro quedó guardado sin foto: esta computadora no tiene cámara.'}
                   </p>
                 )}
                 <Button
@@ -962,13 +1008,13 @@ export function AttendanceModal({
             ) : (
               <>
                 {/* Primero por el rostro (cajas con el reconocimiento encendido). */}
-                {mode === 'photo' && !lookup && (
+                {effectiveMode === 'photo' && !lookup && (
                   <div className="space-y-2.5">
                     <Button
                       id="attendance-take-photo"
                       className="h-16 w-full gap-2 rounded-xl text-base font-bold"
                       onClick={() => void handleTakePhoto()}
-                      disabled={!canCheck || busy}
+                      disabled={!canTakePhoto || busy}
                     >
                       {identifying ? (
                         <Loader2 className="size-5 animate-spin" />
@@ -979,24 +1025,49 @@ export function AttendanceModal({
                     </Button>
                     <p className="text-xs text-muted-foreground">
                       Colócate frente a la cámara, con el rostro dentro del
-                      óvalo, y presiona <b>Tomar foto</b> (o <b>Enter</b>). Si
-                      te reconocemos por tu rostro, no necesitas número.
+                      óvalo, y presiona <b>Tomar foto</b> (o <b>Enter</b>).{' '}
+                      {faceRecognition
+                        ? 'Si te reconocemos por tu rostro, no necesitas número.'
+                        : 'Después te pedimos tu número de empleado o tu credencial.'}
                     </p>
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="sm"
-                      className="h-auto p-0 text-xs"
-                      onClick={() => goToNumber()}
-                      disabled={busy}
-                    >
-                      Checar con mi número
-                    </Button>
                   </div>
                 )}
 
-                {mode === 'number' && (
+                {effectiveMode === 'number' && (
                   <div className="space-y-1.5">
+                    {noCamera && (
+                      <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                        <CameraOff className="mt-px size-4 shrink-0" />
+                        <span>
+                          Esta computadora no tiene cámara (o no respondió). Checa
+                          con tu número de empleado o tu credencial: el registro
+                          quedará sin foto.
+                        </span>
+                      </div>
+                    )}
+                    {shot && !lookup && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <img
+                          src={shot}
+                          alt="Tu foto"
+                          className="size-10 rounded-lg border object-cover"
+                        />
+                        <span className="text-[11px] text-muted-foreground">
+                          Esta es la foto de tu checada.
+                        </span>
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          className="h-auto gap-1 p-0 text-xs"
+                          onClick={goToPhoto}
+                          disabled={busy}
+                        >
+                          <RotateCcw className="size-3.5" />
+                          Repetir foto
+                        </Button>
+                      </div>
+                    )}
                     {notice && (
                       <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-800">
                         <Info className="mt-px size-4 shrink-0" />
@@ -1077,25 +1148,13 @@ export function AttendanceModal({
                         {scanMode ? 'Teclear número' : 'Escanear mi credencial'}
                       </Button>
                     )}
-                    {faceRecognition && !lookup && (
-                      <Button
-                        type="button"
-                        variant="link"
-                        size="sm"
-                        className="h-auto p-0 text-xs"
-                        onClick={goToPhoto}
-                        disabled={busy}
-                      >
-                        Reconocerme por mi rostro
-                      </Button>
-                    )}
                   </div>
                 )}
 
                 {lookup && (
                   <div className="space-y-1 rounded-lg border bg-muted/40 px-3 py-2.5">
                     <div className="flex items-center gap-3">
-                      {byFace && shot && (
+                      {shot && (
                         <div className="relative shrink-0">
                           <img
                             src={shot}
@@ -1160,6 +1219,21 @@ export function AttendanceModal({
                       <div className="flex items-center gap-1 pt-1 text-[11px] font-semibold text-sky-700">
                         <ScanBarcode className="size-3.5 shrink-0" />
                         Leímos tu credencial
+                      </div>
+                    )}
+                    {shot && !byFace && (
+                      <div className="flex justify-end">
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          className="h-auto gap-1 p-0 text-xs"
+                          onClick={goToPhoto}
+                          disabled={busy}
+                        >
+                          <RotateCcw className="size-3.5" />
+                          Repetir foto
+                        </Button>
                       </div>
                     )}
                     {otherBranch && (
@@ -1252,7 +1326,7 @@ export function AttendanceModal({
                   </Button>
                 )}
 
-                {mode === 'number' && !scanMode && !lookup && !error && !notice && (
+                {effectiveMode === 'number' && !scanMode && !lookup && !error && !notice && (
                   <p className="text-xs text-muted-foreground">
                     Teclea tu número de empleado y presiona <b>Enter</b>. Luego
                     elige el movimiento: entrada, salida a comer, regreso o
@@ -1267,9 +1341,9 @@ export function AttendanceModal({
                   </div>
                 )}
 
-                {(lookup || mode === 'photo') && !canCheck && !offline && (
+                {(lookup || effectiveMode === 'photo') && !canCheck && !offline && (
                   <p className="text-[11px] font-medium text-amber-700">
-                    Sin cámara no se puede registrar el movimiento.
+                    La cámara todavía no enciende.
                   </p>
                 )}
               </>

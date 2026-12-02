@@ -189,3 +189,15 @@ export function identifiedByOf(flags: {
   if (flags.byFace) return 'face';
   return flags.byCredential ? 'credential' : 'number';
 }
+
+/**
+ * ¿El servidor rechazó una checada SIN foto? Una computadora sin cámara manda
+ * `noCamera` en vez de la foto; un servidor anterior a ese cambio contesta 400
+ * (campo desconocido o "falta la foto"). Con foto, un 400 es otra cosa.
+ */
+export function withoutPhotoRejected(
+  status: number | undefined,
+  withoutPhoto: boolean,
+): boolean {
+  return withoutPhoto && status === 400;
+}
