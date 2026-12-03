@@ -134,6 +134,23 @@ describe('qué botones están encendidos', () => {
     }
   });
 
+  it('apretó «Salida» por error: el servidor todavía deja registrar su comida, una vez', () => {
+    // Decisión de Diego (3-dic-2026): se acepta una vez, como antes; RRHH corrige la salida.
+    const mistaken = day(
+      [
+        ['check_in', '08:00:00'],
+        ['check_out', '14:01:00'],
+      ],
+      { allowedTypes: ['break_out', 'break_in'] },
+    );
+    expect(nothingLeftToday(mistaken)).toBe(false);
+    expect(canRegisterStep(mistaken, 'check_in')).toBe(false);
+    expect(canRegisterStep(mistaken, 'break_out')).toBe(true);
+    expect(canRegisterStep(mistaken, 'break_in')).toBe(true);
+    expect(canRegisterStep(mistaken, 'check_out')).toBe(false);
+    expect(stepHoursToday(mistaken).check_out).toEqual(['14:01:00']);
+  });
+
   it('si el sugerido no se puede registrar, se resalta el primero que sí', () => {
     const odd = day(MORNING, {
       allowedTypes: ['break_out', 'check_out'],
