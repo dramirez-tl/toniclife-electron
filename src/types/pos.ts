@@ -1640,6 +1640,15 @@ export interface AttendanceLookupResponse {
   suggestedType: AttendanceEventType;
   /** Hoy cumple años (solo sí/no). Ausente en APIs anteriores. */
   isBirthday?: boolean;
+  /** La comida en varias salidas (3-dic-2026): los pasos que el servidor deja
+   *  registrar AHORA. Ausente en APIs anteriores (cada paso una vez al día). */
+  allowedTypes?: AttendanceEventType[];
+  /** Salió a comer y todavía no registra su regreso. */
+  onBreak?: boolean;
+  /** Minutos de comida ya tomados hoy (suma de salidas ya cerradas). */
+  breakMinutes?: number;
+  /** Tope de comida de su horario para hoy; null = sin horario o sin tope. */
+  breakLimitMinutes?: number | null;
 }
 
 /** Por qué el servidor no reconoció el rostro de la foto. */
@@ -1670,4 +1679,8 @@ export interface AttendanceEventResponse {
   branch: { id: string; name: string };
   /** false = el evento se guardó pero la foto no se pudo subir. */
   photoUploaded: boolean;
+  /** Con esta checada quedó fuera comiendo. Ausente en APIs anteriores. */
+  onBreak?: boolean;
+  /** Minutos de comida de hoy contando esta checada. Ausente en APIs anteriores. */
+  breakMinutes?: number;
 }

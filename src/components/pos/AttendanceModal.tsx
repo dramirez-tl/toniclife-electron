@@ -81,17 +81,23 @@ import {
 import { cn } from '@/lib/utils';
 import { posApi } from '@/lib/posApi';
 import {
-  allStepsDone,
+  canRegisterStep,
   faceGate,
   faceMiss,
   facesLabel,
-  highlightedStep,
+  highlightedStepOf,
   hour12,
+  hourRows,
   identifiedByOf,
+  isDayRuleCode,
   looksLikeScan,
+  mealCaption,
+  mealDoneLine,
+  nothingLeftToday,
   parseCredentialCode,
   seasonOn,
-  stepsDoneToday,
+  splitMeals,
+  stepHoursToday,
   withoutPhotoRejected,
   type Season,
 } from '@/lib/attendanceSteps';
@@ -740,9 +746,10 @@ export function AttendanceModal({
         : apiMessage(err, 'No se pudo registrar el movimiento');
       setError(message);
       toast.error(message);
-      // Ese paso ya estaba registrado hoy (otra caja, el checador de tableta):
-      // se vuelve a leer el día para que los botones digan la verdad.
-      if (apiCode(err) === 'ATTENDANCE_ALREADY_REGISTERED_TODAY') {
+      // Con lo ya checado hoy ese paso no va (lo registró otra caja o el
+      // checador de tableta): se vuelve a leer el día para que los botones
+      // digan la verdad.
+      if (isDayRuleCode(apiCode(err))) {
         try {
           const fresh = await posApi.lookupAttendanceEmployee(
             lookup.employee.employeeNumber,
@@ -768,11 +775,14 @@ export function AttendanceModal({
   /** Lo que toca enseñar: la foto primero; el número solo sin cámara o si no
    *  se reconoció a la persona. */
   const effectiveMode: 'photo' | 'number' = noCamera ? 'number' : mode;
-  /** Lo que ya registró hoy (cada paso va una vez al día). */
-  const done = lookup ? stepsDoneToday(lookup) : {};
-  const nothingLeft = !!lookup && allStepsDone(done);
-  const highlighted = lookup
-    ? highlightedStep(lookup.suggestedType, done)
+  /** Las horas de lo que ya registró hoy (la comida puede traer varias). */
+  const hoursToday = lookup ? stepHoursToday(lookup) : {};
+  const nothingLeft = !!lookup && nothingLeftToday(lookup);
+  const highlighted = lookup ? highlightedStepOf(lookup) : null;
+  /** Lo que lleva de comida hoy, para el botón del regreso. */
+  const mealNote = lookup ? mealCaption(lookup) : null;
+  const mealDone = success
+    ? mealDoneLine(success.event, lookup?.breakLimitMinutes)
     : null;
 
   return (
@@ -985,6 +995,12 @@ export function AttendanceModal({
                 <div className="font-mono text-3xl font-bold tabular-nums text-emerald-800">
                   {hour12(success.event.localTime)}
                 </div>
+                {mealDone && (
+                  <div className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800">
+                    <Utensils className="size-4" />
+                    {mealDone}
+                  </div>
+                )}
                 <div className="text-[11px] text-muted-foreground">
                   {success.event.branch.name} · {success.event.localDate} ·{' '}
                   {success.event.employee.employeeNumber}
@@ -1244,9 +1260,11 @@ export function AttendanceModal({
                     )}
                     <div className="text-[11px] text-muted-foreground">
                       {nothingLeft
-                        ? 'Hoy ya registraste tus cuatro movimientos.'
+                        ? 'Hoy ya no te queda nada por registrar.'
                         : lookup.lastEvent
-                          ? 'Toca el movimiento que sigue. Los que ya registraste hoy traen su hora.'
+                          ? splitMeals(lookup)
+                            ? 'Toca el movimiento que sigue. Los que ya registraste hoy traen su hora; la comida la puedes repartir en varias salidas.'
+                            : 'Toca el movimiento que sigue. Los que ya registraste hoy traen su hora.'
                           : 'Sin movimientos registrados hoy.'}
                     </div>
                   </div>
@@ -1255,34 +1273,49 @@ export function AttendanceModal({
                 {lookup && (
                   <div className="grid grid-cols-2 gap-2">
                     {EVENT_OPTIONS.map(({ type, label, Icon }) => {
-                      const doneAt = done[type];
-                      const suggested = !doneAt && highlighted === type;
+                      // Las horas de ese paso hoy: una, o varias si es la
+                      // comida repartida en varias salidas.
+                      const hours = hoursToday[type] ?? [];
+                      const can = canRegisterStep(lookup, type);
+                      // Cerrado: ya se registró y no se puede registrar otra vez.
+                      const closed = hours.length > 0 && !can;
+                      const suggested = can && highlighted === type;
+                      const note = type === 'break_in' ? mealNote : null;
                       return (
                         <Button
                           key={type}
                           variant={suggested ? 'default' : 'outline'}
                           className={cn(
-                            'h-20 flex-col gap-1.5 rounded-xl text-sm font-semibold',
+                            'h-auto min-h-20 flex-col gap-1 rounded-xl py-2 text-sm font-semibold',
                             suggested &&
                               'ring-2 ring-primary/40 ring-offset-1',
-                            // Paso ya registrado hoy: apagado, en verde y con su hora.
-                            doneAt &&
+                            // Paso cerrado por hoy: apagado, en verde y con su hora.
+                            closed &&
                               'border-emerald-300 bg-emerald-50 text-emerald-800 disabled:opacity-100',
                           )}
-                          disabled={!!doneAt || !canCheck || busy}
+                          disabled={!can || !canCheck || busy}
                           onClick={() => void handleRegister(type)}
                         >
                           {saving === type ? (
                             <Loader2 className="size-6 animate-spin" />
-                          ) : doneAt ? (
+                          ) : closed ? (
                             <Check className="size-6" />
                           ) : (
                             <Icon className="size-6" />
                           )}
                           {label}
-                          {doneAt ? (
-                            <span className="text-[11px] font-bold tabular-nums">
-                              {hour12(doneAt)}
+                          {hours.length > 0 ? (
+                            <span
+                              className={cn(
+                                'flex flex-col items-center text-[11px] font-bold leading-tight tabular-nums',
+                                !closed && !suggested && 'text-emerald-700',
+                              )}
+                            >
+                              {hourRows(hours.map((h) => hour12(h))).map(
+                                (row) => (
+                                  <span key={row}>{row}</span>
+                                ),
+                              )}
                             </span>
                           ) : (
                             suggested && (
@@ -1290,6 +1323,11 @@ export function AttendanceModal({
                                 sugerido
                               </span>
                             )
+                          )}
+                          {note && (
+                            <span className="text-[10px] font-semibold leading-tight">
+                              {note}
+                            </span>
                           )}
                         </Button>
                       );

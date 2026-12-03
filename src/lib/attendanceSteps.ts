@@ -1,8 +1,10 @@
 // Reglas del Checador de la caja (las mismas de la app de las tabletas):
-// un paso por día con su hora a la vista, y qué hacer cuando el rostro no se
-// reconoce. Puro (sin React) para poder probarlo.
+// lo registrado hoy con su hora a la vista, la comida repartida en varias
+// salidas, y qué hacer cuando el rostro no se reconoce. Puro (sin React) para
+// poder probarlo.
 
 import type {
+  AttendanceEventResponse,
   AttendanceEventType,
   AttendanceIdentifyMissReason,
   AttendanceLookupResponse,
@@ -63,6 +65,158 @@ export function highlightedStep(
 ): AttendanceEventType | null {
   if (suggested && !(suggested in done)) return suggested;
   return ATTENDANCE_STEPS.find((s) => !(s in done)) ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// 2.5.4: la comida en varias salidas (Sistemas, 3-dic-2026)
+// ---------------------------------------------------------------------------
+//
+// "El tiempo de la comida puede repartirse y acumularse en el mismo día en una
+// o varias salidas… para seguir manteniendo los 4 botones." La entrada y la
+// salida van una vez al día; la salida a comer y el regreso se registran varias
+// veces, alternados. Qué se puede registrar AHORA lo dice el servidor
+// (`allowedTypes`); con un servidor anterior, cada paso va una vez, como antes.
+
+type DayLookup = Pick<
+  AttendanceLookupResponse,
+  | 'todayEvents'
+  | 'lastEvent'
+  | 'allowedTypes'
+  | 'suggestedType'
+  | 'breakMinutes'
+  | 'breakLimitMinutes'
+>;
+
+/** ¿El servidor reparte la comida en varias salidas? */
+export function splitMeals(lookup: Pick<DayLookup, 'allowedTypes'>): boolean {
+  return Array.isArray(lookup.allowedTypes);
+}
+
+/**
+ * Las horas locales de cada paso de hoy, en orden (la comida puede traer
+ * varias). Con un API anterior solo se conoce el último movimiento.
+ */
+export function stepHoursToday(
+  lookup: Pick<DayLookup, 'todayEvents' | 'lastEvent'>,
+): Partial<Record<AttendanceEventType, string[]>> {
+  const events =
+    lookup.todayEvents ?? (lookup.lastEvent ? [lookup.lastEvent] : []);
+  const hours: Partial<Record<AttendanceEventType, string[]>> = {};
+  for (const e of events) {
+    (hours[e.eventType] ??= []).push(e.localTime);
+  }
+  return hours;
+}
+
+/** ¿Se puede registrar ese paso ahora? */
+export function canRegisterStep(
+  lookup: Pick<DayLookup, 'todayEvents' | 'lastEvent' | 'allowedTypes'>,
+  type: AttendanceEventType,
+): boolean {
+  if (Array.isArray(lookup.allowedTypes)) {
+    return lookup.allowedTypes.includes(type);
+  }
+  return !(type in stepsDoneToday(lookup));
+}
+
+/** ¿Hoy ya no queda nada por registrar? */
+export function nothingLeftToday(
+  lookup: Pick<DayLookup, 'todayEvents' | 'lastEvent' | 'allowedTypes'>,
+): boolean {
+  return ATTENDANCE_STEPS.every((step) => !canRegisterStep(lookup, step));
+}
+
+/**
+ * El paso que se resalta: el que sugiere el servidor si se puede registrar;
+ * si no, el primero que sí se pueda. null = ya no queda ninguno.
+ */
+export function highlightedStepOf(
+  lookup: Pick<
+    DayLookup,
+    'todayEvents' | 'lastEvent' | 'allowedTypes' | 'suggestedType'
+  >,
+): AttendanceEventType | null {
+  if (lookup.suggestedType && canRegisterStep(lookup, lookup.suggestedType)) {
+    return lookup.suggestedType;
+  }
+  return ATTENDANCE_STEPS.find((step) => canRegisterStep(lookup, step)) ?? null;
+}
+
+/** Las horas de dos en dos por renglón: '10:02 a.m. · 2:30 p.m.'. */
+export function hourRows(hours: readonly string[]): string[] {
+  const rows: string[] = [];
+  for (let i = 0; i < hours.length; i += 2) {
+    rows.push(hours.slice(i, i + 2).join(' · '));
+  }
+  return rows;
+}
+
+/**
+ * '30 min' · '1 h' · '1 h 05 min'; con tope, '30 de 60 min' (los dos en
+ * minutos, para compararlos de un vistazo).
+ */
+export function mealMinutesLabel(
+  minutes: number,
+  limit?: number | null,
+): string {
+  const total = Math.max(0, Math.round(minutes));
+  if (limit && limit > 0) return `${total} de ${Math.round(limit)} min`;
+  if (total < 60) return `${total} min`;
+  const hours = Math.floor(total / 60);
+  const rest = total % 60;
+  return rest === 0
+    ? `${hours} h`
+    : `${hours} h ${String(rest).padStart(2, '0')} min`;
+}
+
+/**
+ * 'Comida: 30 de 60 min': lo que lleva de comida hoy, para el botón del
+ * regreso. null = nada que decir (API anterior o aún no cierra ninguna comida).
+ */
+export function mealCaption(
+  lookup: Pick<
+    DayLookup,
+    'allowedTypes' | 'breakMinutes' | 'breakLimitMinutes'
+  >,
+): string | null {
+  const minutes = lookup.breakMinutes;
+  if (!splitMeals(lookup) || typeof minutes !== 'number' || !(minutes > 0)) {
+    return null;
+  }
+  return `Comida: ${mealMinutesLabel(minutes, lookup.breakLimitMinutes)}`;
+}
+
+/**
+ * Cómo va la comida después de una checada, para la confirmación: al regresar,
+ * lo que lleva; al salir otra vez, lo que ya llevaba. null = nada que decir.
+ */
+export function mealDoneLine(
+  event: Pick<AttendanceEventResponse, 'eventType' | 'breakMinutes'>,
+  limit?: number | null,
+): string | null {
+  const minutes = event.breakMinutes;
+  if (typeof minutes !== 'number' || !(minutes > 0)) return null;
+  if (event.eventType === 'break_in') {
+    return `Comida de hoy: ${mealMinutesLabel(minutes, limit)}`;
+  }
+  if (event.eventType === 'break_out') {
+    return `Ya llevabas ${mealMinutesLabel(minutes, limit)} de comida`;
+  }
+  return null;
+}
+
+/**
+ * Los 409 con los que el servidor dice "con lo ya checado hoy, ese paso no
+ * va" (otra caja o el checador de tableta lo registró un momento antes): hay
+ * que volver a leer el día para que los botones digan la verdad.
+ */
+export function isDayRuleCode(code: string | null | undefined): boolean {
+  return (
+    code === 'ATTENDANCE_ALREADY_REGISTERED_TODAY' ||
+    code === 'ATTENDANCE_ON_BREAK' ||
+    code === 'ATTENDANCE_NOT_ON_BREAK' ||
+    code === 'ATTENDANCE_DAY_CLOSED'
+  );
 }
 
 /**
