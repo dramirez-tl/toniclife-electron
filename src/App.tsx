@@ -174,6 +174,8 @@ export function App() {
             timezone: result.data.branch.timezone,
             currencyCode: result.data.branch.currencyCode,
             ticketName: result.data.branch.ticketName,
+            ticketHeader: result.data.branch.ticketHeader,
+            ticketFooter: result.data.branch.ticketFooter,
             legacyKey: result.data.branch.legacyKey,
             country: result.data.branch.country,
           },

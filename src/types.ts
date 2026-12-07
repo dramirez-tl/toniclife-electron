@@ -34,6 +34,9 @@ export interface StoredSession {
     timezone?: string;
     currencyCode?: string;
     ticketName?: string;
+    /** Encabezado y pie del ticket que configura la sucursal (texto libre). */
+    ticketHeader?: string;
+    ticketFooter?: string;
     /** Clave legacy de la sucursal (ej. "254"). */
     legacyKey?: string;
     /** País de la sucursal (branches.country_id → countries). undefined si no asignado. */
@@ -87,6 +90,9 @@ export interface ActivationResponse {
     timezone?: string;
     currencyCode?: string;
     ticketName?: string;
+    /** Encabezado y pie del ticket que configura la sucursal (texto libre). */
+    ticketHeader?: string;
+    ticketFooter?: string;
     /** Clave legacy de la sucursal (ej. "254"). */
     legacyKey?: string;
     /** País de la sucursal (branches.country_id → countries). undefined si no asignado. */
@@ -109,6 +115,9 @@ export interface TerminalLicenseInfo {
     timezone?: string;
     currencyCode?: string;
     ticketName?: string;
+    /** Encabezado y pie del ticket que configura la sucursal (texto libre). */
+    ticketHeader?: string;
+    ticketFooter?: string;
     /** Clave legacy de la sucursal (ej. "254"). */
     legacyKey?: string;
     /** País de la sucursal (branches.country_id → countries). undefined si no asignado. */
@@ -238,6 +247,9 @@ export interface CorteReceiptPayload {
 export interface SaleReceiptPayload {
   branchName: string;
   ticketName?: string;
+  /** Encabezado y pie del ticket de la sucursal (branch.ticketHeader / ticketFooter). */
+  ticketHeader?: string;
+  ticketFooter?: string;
   saleNumber: string;
   createdAt: string;
   cashier?: string;

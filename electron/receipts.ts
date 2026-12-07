@@ -22,6 +22,11 @@ import {
   buildReceiptTotalsRows,
   receiptTotalsLabel,
 } from '../src/lib/receiptTotals';
+import {
+  TICKET_FOOTER_MAX_LINES,
+  TICKET_HEADER_MAX_LINES,
+  ticketTextLines,
+} from '../src/lib/ticketText';
 
 // ============================================================================
 // ESCRITOR DE TICKET: ESC/POS (Escpos) o HTML (HtmlReceipt, para PDF)
@@ -707,6 +712,12 @@ export interface SaleReceiptInput {
   branchName: string;
   /** Nombre comercial para el encabezado del ticket (branch.ticketName). */
   ticketName?: string;
+  /** «Encabezado del Ticket» de la sucursal (branch.ticketHeader): texto libre
+   *  bajo el nombre de la sucursal. */
+  ticketHeader?: string;
+  /** «Pie del Ticket» de la sucursal (branch.ticketFooter): texto libre al
+   *  final del ticket. */
+  ticketFooter?: string;
   saleNumber: string;
   /** ISO string de la venta. */
   createdAt: string;
@@ -857,6 +868,10 @@ function renderSale(p: ReceiptWriter, input: SaleReceiptInput): void {
   p.line('');
   if (input.ticketName) p.bold(true).line(input.ticketName).bold(false);
   p.line(input.branchName);
+  // Encabezado que configura la sucursal (admin › Sucursales › Configuración de ticket).
+  for (const line of ticketTextLines(input.ticketHeader, cols, TICKET_HEADER_MAX_LINES)) {
+    p.line(line);
+  }
   p.line(sep);
   p.size(2, 2).line(input.saleNumber).size(1, 1);
   p.line(fecha);
@@ -1003,6 +1018,14 @@ function renderSale(p: ReceiptWriter, input: SaleReceiptInput): void {
   p.align('center');
   p.line('¡Gracias por su compra!');
   p.line('toniclife.com');
+  // Pie que configura la sucursal («Pie del Ticket»): al final, en negritas.
+  const footerLines = ticketTextLines(input.ticketFooter, cols, TICKET_FOOTER_MAX_LINES);
+  if (footerLines.length > 0) {
+    p.line('');
+    p.bold(true);
+    for (const line of footerLines) p.line(line);
+    p.bold(false);
+  }
 
   p.feed(6);
   p.cut(true);

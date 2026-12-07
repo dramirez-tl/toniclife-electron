@@ -21,6 +21,9 @@ export interface StaffBranch {
   timezone?: string;
   currencyCode?: string;
   ticketName?: string;
+  /** Encabezado y pie del ticket que configura la sucursal. */
+  ticketHeader?: string;
+  ticketFooter?: string;
   legacyKey?: string;
   isCedea?: boolean;
   country?: { code: string; name: string };

@@ -80,6 +80,9 @@ interface SaleDetailModalProps {
   /** Datos de la sucursal para la REIMPRESION del ticket. */
   branchName: string;
   ticketName?: string;
+  /** Encabezado y pie del ticket de la sucursal (para la reimpresión). */
+  ticketHeader?: string;
+  ticketFooter?: string;
   /** ISO-2 del país de la sucursal (CFDI solo en MX / FN). */
   branchCountryCode?: string;
   /** Interruptor "Facturación" de la terminal. undefined = apagado. */
@@ -166,6 +169,8 @@ export function SaleDetailModal({
   branchTz,
   branchName,
   ticketName,
+  ticketHeader,
+  ticketFooter,
   branchCountryCode,
   invoicingEnabled = false,
   onInvoiceSale,
@@ -292,6 +297,8 @@ export function SaleDetailModal({
     return {
       branchName,
       ticketName,
+      ticketHeader,
+      ticketFooter,
       saleNumber: current.saleNumber,
       createdAt: current.createdAt,
       customerName: current.customerName ?? undefined,

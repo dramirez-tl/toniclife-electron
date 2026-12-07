@@ -1283,6 +1283,8 @@ export function PosScreen({
           {
             branchName: branch.name,
             ticketName: branch.ticketName,
+            ticketHeader: branch.ticketHeader,
+            ticketFooter: branch.ticketFooter,
             saleNumber: result.saleNumber,
             createdAt: new Date().toISOString(),
             customerName: cart.customerName,
@@ -1489,6 +1491,8 @@ export function PosScreen({
     return {
       branchName: branch.name,
       ticketName: branch.ticketName,
+      ticketHeader: branch.ticketHeader,
+      ticketFooter: branch.ticketFooter,
       createdAt: new Date().toISOString(),
       customerName: cart.customerName,
       customerNumber: cart.customerNumber,
@@ -2646,6 +2650,8 @@ export function PosScreen({
         branchTz={branchTz}
         branchName={branch.name}
         ticketName={branch.ticketName}
+        ticketHeader={branch.ticketHeader}
+        ticketFooter={branch.ticketFooter}
         branchCountryCode={branch.country?.code}
         invoicingEnabled={effectiveInvoicingEnabled}
         onInvoiceSale={(id) => setInvoiceSaleId(id)}
