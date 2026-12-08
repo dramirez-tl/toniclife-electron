@@ -70,6 +70,10 @@ import {
 import { CurrentPromotionsModal } from '@/components/pos/CurrentPromotionsModal';
 import { PaymentModal } from '@/components/pos/PaymentModal';
 import { RecentSales, type SalesRange } from '@/components/pos/RecentSales';
+import { GlobalGateBanner, GlobalGateScreen } from '@/components/pos/GlobalGateScreen';
+import { GlobalInvoiceModal } from '@/components/pos/GlobalInvoiceModal';
+import { gateBlocks, gateWarns } from '@/lib/globalGate';
+import { isCfdiCountry } from '@/lib/invoiceEligibility';
 import { CorteModal } from '@/components/pos/CorteModal';
 import { InvoiceSaleModal } from '@/components/pos/InvoiceSaleModal';
 import { CashMovementModal } from '@/components/pos/CashMovementModal';
@@ -132,6 +136,7 @@ import {
   usePickupOrders,
   usePosCatalog,
   usePosSales,
+  useGlobalGate,
 } from '@/hooks/usePos';
 import { usePickupOrdersAlert } from '@/hooks/usePickupOrdersAlert';
 import {
@@ -658,6 +663,41 @@ export function PosScreen({
   // Facturación efectiva: en MODO STAFF las peticiones viajan con el JWT del
   // usuario (el candado de la terminal no aplica), igual que en el cobro.
   const effectiveInvoicingEnabled = staffActive ? true : invoicingEnabled;
+
+  // Candado por la factura global del día anterior (2.6.0; Operaciones,
+  // 8-dic-2026): desde la hora que fija el servidor (11:00) la caja no vende
+  // hasta emitirla o dejar el motivo por escrito. Solo la caja de la sucursal:
+  // el modo staff no se detiene (igual que con el candado del POS). Si el
+  // servidor no contesta o no tiene la ruta, no hay candado.
+  const gateApplies = !staffBypass && !posLocked && isCfdiCountry(branch.country?.code);
+  const gateQuery = useGlobalGate(branchId, gateApplies);
+  const gate = gateApplies ? gateQuery.data : undefined;
+  // Día cuya factura global se está emitiendo desde el candado. Se guarda aparte
+  // para que el diálogo siga abierto (con sus folios) aunque al timbrar el
+  // servidor ya no pida ese día.
+  const [gateInvoiceDate, setGateInvoiceDate] = useState<string | null>(null);
+  // No interrumpe una venta a medias: espera a que el carrito quede vacío.
+  const gateLocked = gateBlocks(gate) && cart.items.length === 0 && !paymentOpen;
+  const gateWarning = gateWarns(gate);
+  /** Lo que detiene la venta: candado del POS o falta la global del día anterior. */
+  const saleLocked = posLocked || gateLocked;
+  const refreshGate = async () => {
+    try {
+      queryClient.setQueryData(posKeys.globalGate(branchId), await posApi.getGlobalGate(undefined, true));
+    } catch {
+      // Sin respuesta: se queda lo que había y el sondeo lo vuelve a intentar.
+    }
+  };
+  const saveGateWaiver = async (input: { reason: string; capturedByName: string }) => {
+    if (!gate?.day) return;
+    try {
+      const next = await posApi.createGlobalWaiver({ date: gate.day.localDate, ...input });
+      queryClient.setQueryData(posKeys.globalGate(branchId), next);
+      toast.success('Motivo guardado. La caja ya puede vender.');
+    } catch (err) {
+      throw new Error(getApiErrorMessage(err, 'No se pudo guardar el motivo. Intenta de nuevo.'));
+    }
+  };
 
   // Cajas que aparecen en el rango (no hay catálogo de licencias en el POS):
   // misma query SIN filtro que usa el panel (React Query la comparte), para
@@ -1728,9 +1768,10 @@ export function PosScreen({
             </span>
           </div>
         </div>
-        {/* Botones operativos: ocultos mientras el POS está bloqueado (rollout).
+        {/* Botones operativos: ocultos mientras el POS está bloqueado (rollout)
+            o detenido por la factura global del día anterior.
             La configuración de impresora SÍ permanece disponible. */}
-        {!posLocked && (
+        {!saleLocked && (
           <>
             <Button
               variant="ghost"
@@ -1983,12 +2024,35 @@ export function PosScreen({
         />
       )}
 
-      {/* Cuerpo: bloqueado durante el rollout, o la operación normal. */}
+      {/* Aviso previo: falta la global del día anterior y aún no es la hora. */}
+      {gateWarning && gate?.day && (
+        <GlobalGateBanner
+          gate={{ ...gate, day: gate.day }}
+          currencySymbol={currencySymbol}
+          invoicingEnabled={effectiveInvoicingEnabled}
+          onEmit={() => setGateInvoiceDate(gate.day?.localDate ?? null)}
+        />
+      )}
+
+      {/* Cuerpo: bloqueado durante el rollout, detenido por la factura global
+          del día anterior, o la operación normal. */}
       {posLocked ? (
         <div className="flex-1 min-h-0">
           <ComingSoonGate
             message={operationsMessage}
             branchName={session.branch.name}
+          />
+        </div>
+      ) : gateLocked && gate?.day ? (
+        <div className="flex-1 min-h-0">
+          <GlobalGateScreen
+            key={gate.day.localDate}
+            gate={{ ...gate, day: gate.day }}
+            branchName={branch.name}
+            currencySymbol={currencySymbol}
+            invoicingEnabled={effectiveInvoicingEnabled}
+            onEmit={() => setGateInvoiceDate(gate.day?.localDate ?? null)}
+            onSaveWaiver={saveGateWaiver}
           />
         </div>
       ) : (
@@ -2239,6 +2303,24 @@ export function PosScreen({
         isProcessing={isProcessing}
         onConfirm={handlePaymentConfirm}
       />
+
+      {/* Factura global del día que pide el candado (el mismo diálogo de siempre).
+          Al cerrarlo o al timbrar se vuelve a preguntar al servidor. */}
+      {gateInvoiceDate && (
+        <GlobalInvoiceModal
+          isOpen
+          onClose={() => {
+            setGateInvoiceDate(null);
+            void refreshGate();
+          }}
+          branchId={branchId}
+          branchName={branch.name}
+          date={gateInvoiceDate}
+          isToday={false}
+          currencySymbol={currencySymbol}
+          onStamped={() => void refreshGate()}
+        />
+      )}
 
       {/* Modal de corte: mismo rango De/Hasta y misma caja que el panel */}
       <CorteModal

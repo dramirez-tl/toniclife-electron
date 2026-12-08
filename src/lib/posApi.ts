@@ -73,6 +73,7 @@ import type {
   InvoiceDetail,
   InvoiceEmailResult,
 } from '@/types/pos';
+import type { GlobalGate } from './globalGate';
 
 const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:3001/api/v1';
 
@@ -1357,6 +1358,32 @@ class PosApi {
   // viaja para el MODO STAFF (JWT de usuario), donde es obligatorio y el API
   // valida el alcance de sucursal. Nunca se manda acknowledgeGlobal ni
   // conceptMode: el POS usa los defaults de Contabilidad.
+
+  /**
+   * Candado de la caja por la factura global del día anterior (2.6.0). El
+   * servidor decide con su reloj en la zona de la sucursal: `warn` antes de la
+   * hora, `locked` desde la hora. `fresh` = recalcular ya (después de emitir o
+   * de guardar el motivo). Un servidor sin la ruta responde 404: quien llama
+   * lo trata como «sin candado».
+   */
+  async getGlobalGate(branchId?: string, fresh = false): Promise<GlobalGate> {
+    const { data } = await api.get('/pos/billing/global/gate', {
+      params: { ...(branchId ? { branchId } : {}), ...(fresh ? { fresh: '1' } : {}) },
+    });
+    return data;
+  }
+
+  /** Guarda por escrito por qué NO se va a facturar el día pendiente; responde el candado ya liberado. */
+  async createGlobalWaiver(
+    input: { date: string; reason: string; capturedByName: string },
+    branchId?: string,
+  ): Promise<GlobalGate> {
+    const { data } = await api.post('/pos/billing/global/waiver', {
+      ...input,
+      ...(branchId ? { branchId } : {}),
+    });
+    return data;
+  }
 
   /** Estado de la factura global por día local (from..to, YYYY-MM-DD). */
   async getGlobalDays(

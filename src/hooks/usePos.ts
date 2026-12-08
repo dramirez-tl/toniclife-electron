@@ -3,6 +3,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { posApi } from '@/lib/posApi';
 import { applyPickupOrderUpdate } from '@/lib/pickupOrders';
+import { gatePollMs } from '@/lib/globalGate';
 import { SEASONAL_ENGINE_LEVEL } from '@/lib/seasonalPromotions';
 import type {
   CreateSaleInput,
@@ -50,6 +51,8 @@ export const posKeys = {
     ] as const,
   globalDays: (branchId: string, from: string, to: string) =>
     [...posKeys.all, 'global-days', branchId, from, to] as const,
+  // Fuera de `all` a propósito: cobrar invalida `all` y el candado no cambia con cada venta.
+  globalGate: (branchId: string) => ['pos-global-gate', branchId] as const,
   dailySummary: (
     branchId: string,
     from: string,
@@ -242,6 +245,23 @@ export const useGlobalDays = (
             : false
       : false,
     // 403/404 (terminal sin facturación, API viejo) no se reintentan.
+    retry: false,
+  });
+
+/**
+ * Candado de la caja por la factura global del día anterior (2.6.0). El
+ * servidor decide; aquí solo se le pregunta cada cierto tiempo (más seguido
+ * cuando avisa o bloquea). Si la consulta falla (sin red, servidor sin la
+ * ruta), `data` queda sin valor y la caja NO se bloquea.
+ */
+export const useGlobalGate = (branchId: string | undefined, enabled = true) =>
+  useQuery({
+    queryKey: posKeys.globalGate(branchId ?? ''),
+    queryFn: () => posApi.getGlobalGate(),
+    enabled: !!branchId && enabled,
+    staleTime: 30 * 1000,
+    refetchInterval: (query) => gatePollMs(query.state.data),
+    refetchOnWindowFocus: true,
     retry: false,
   });
 
