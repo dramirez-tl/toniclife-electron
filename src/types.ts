@@ -1,6 +1,7 @@
 // Tipos compartidos por el renderer.
 
 import type { QuotePayload } from './lib/quoteHtml';
+import type { RawSystemReportLike } from './lib/systemReport';
 
 export interface HardwareInfo {
   hostname: string;
@@ -435,6 +436,10 @@ declare global {
     toniclife: {
       hardware: {
         get: () => Promise<HardwareFingerprint>;
+      };
+      /** Inventario y rendimiento del equipo (2.6.0); lo normaliza lib/systemReport.ts. */
+      system?: {
+        report: () => Promise<RawSystemReportLike>;
       };
       session: {
         load: () => Promise<StoredSession | null>;

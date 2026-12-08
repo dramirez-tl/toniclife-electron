@@ -52,6 +52,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { usePosCartStore } from '@/stores/pos-cart.store';
 import { APP_VERSION } from '@/lib/version';
 import { useCameraReport } from '@/hooks/useCameraReport';
+import { useSystemReport } from '@/hooks/useSystemReport';
 
 type AppState =
   | { kind: 'loading' }
@@ -374,6 +375,8 @@ export function App() {
   // 2.5.3: la caja avisa al servidor cuántas cámaras ve su equipo (Sistemas
   // lo usa para saber dónde falta cámara para el Checador). No afecta la venta.
   useCameraReport(state.kind === 'pos');
+  // Hardware, periféricos y rendimiento del equipo (Sistemas › Equipos del POS).
+  useSystemReport(state.kind === 'pos');
 
   // ------------------------------------------------------------------
   // Socket /pos: bloqueo por inventario en tiempo real (solo en 'pos')

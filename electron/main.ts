@@ -18,6 +18,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { computeHardwareFingerprint } from './hardware';
+import { collectSystemReport, startSystemSampler } from './systemReport';
 import { logUpdater, setupAutoUpdater } from './updater';
 import { repairVersionedShortcuts } from './shortcut';
 import {
@@ -225,6 +226,9 @@ function createWindow(): void {
 // ============================================================================
 
 ipcMain.handle('hw:get', () => computeHardwareFingerprint());
+
+// Inventario y rendimiento del equipo (2.6.0): solo lectura, nunca lanza.
+ipcMain.handle('system:report', () => collectSystemReport());
 
 ipcMain.handle('session:load', () => loadSession());
 
@@ -536,6 +540,9 @@ ipcMain.handle('quote:savePdf', async (_evt, payload: QuotePayload) => {
 app.whenReady().then(() => {
   // Sin el candado de instancia unica no se arranca nada (ver arriba).
   if (!gotInstanceLock) return;
+
+  // Uso de CPU y memoria mientras la caja está abierta (una lectura por minuto).
+  startSystemSampler();
 
   // Permisos del renderer: por default Electron CONCEDE todo lo que se pida.
   // Aquí solo pasan los que el POS usa de verdad:

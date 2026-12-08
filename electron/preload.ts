@@ -6,6 +6,7 @@
 
 import { contextBridge, ipcRenderer } from 'electron';
 import type { HardwareFingerprint } from './hardware';
+import type { RawSystemReport } from './systemReport';
 import type { StoredSession } from './storage';
 import type { PrinterConfig, OsPrinterInfo } from './printer';
 import type { GoogleSignInResult } from './google';
@@ -22,6 +23,10 @@ type PrinterOpResult = { ok: true } | { ok: false; error: string };
 const api = {
   hardware: {
     get: (): Promise<HardwareFingerprint> => ipcRenderer.invoke('hw:get'),
+  },
+  // Inventario y rendimiento del equipo (2.6.0). Ver electron/systemReport.ts.
+  system: {
+    report: (): Promise<RawSystemReport> => ipcRenderer.invoke('system:report'),
   },
   session: {
     load: (): Promise<StoredSession | null> => ipcRenderer.invoke('session:load'),
