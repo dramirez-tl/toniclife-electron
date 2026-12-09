@@ -7,6 +7,7 @@
 
 import { io, type Socket } from 'socket.io-client';
 import type { TransferIncomingEvent } from '@/types/pos';
+import { normalizeInventoryPause, type PosInventoryPauseState } from './inventoryPause';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3001/api/v1';
 // socket.io NO usa el prefix /api/v1 — vive en el origen del backend.
@@ -26,6 +27,9 @@ export function connectPosSocket(
   onLock: (state: PosLockState) => void,
   onTransferIncoming?: (event: TransferIncomingEvent) => void,
   onStatus?: (status: PosSocketStatus, detail?: string) => void,
+  // Pausa de inventario para auditoría (2.6.0): el servidor la avisa al
+  // conectar y cuando Operaciones pausa o libera la sucursal.
+  onInventoryPause?: (state: PosInventoryPauseState) => void,
 ): void {
   disconnectPosSocket();
   socket = io(`${API_ORIGIN}/pos`, {
@@ -36,6 +40,11 @@ export function connectPosSocket(
   socket.on('pos:lock', (state: PosLockState) => {
     onLock({ locked: !!state?.locked, message: state?.message ?? null });
   });
+  if (onInventoryPause) {
+    socket.on('pos:inventory-pause', (state: unknown) => {
+      onInventoryPause(normalizeInventoryPause(state));
+    });
+  }
   if (onTransferIncoming) {
     socket.on('pos:transfer-incoming', (event: TransferIncomingEvent) => {
       onTransferIncoming(event);

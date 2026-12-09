@@ -46,6 +46,13 @@ import { ActivationScreen } from '@/screens/ActivationScreen';
 import { LicenseConflictScreen } from '@/screens/LicenseConflictScreen';
 import { PosScreen } from '@/screens/PosScreen';
 import { InventoryLockScreen } from '@/screens/InventoryLockScreen';
+import { InventoryPauseOutline } from '@/components/pos/InventoryPauseStrip';
+import {
+  NO_INVENTORY_PAUSE,
+  normalizeInventoryPause,
+  sameInventoryPause,
+  type PosInventoryPauseState,
+} from '@/lib/inventoryPause';
 import { UpdateRequiredScreen } from '@/screens/UpdateRequiredScreen';
 import { connectPosSocket, disconnectPosSocket, type PosLockState } from '@/lib/posSocket';
 import { Toaster } from '@/components/ui/sonner';
@@ -96,6 +103,13 @@ export function App() {
   const [hardware, setHardware] = useState<HardwareFingerprint | null>(null);
   const [windowTitle, setWindowTitle] = useState('Tonic Life POS');
   const [lock, setLock] = useState<PosLockState>({ locked: false, message: null });
+  // Pausa de inventario para auditoría (2.6.0): solo pinta el contorno y la
+  // franja naranja; la caja vende igual (el congelado lo hace el servidor).
+  const [inventoryPause, setInventoryPause] = useState<PosInventoryPauseState>(NO_INVENTORY_PAUSE);
+  const applyInventoryPause = useCallback((raw: unknown) => {
+    const next = normalizeInventoryPause(raw);
+    setInventoryPause((prev) => (sameInventoryPause(prev, next) ? prev : next));
+  }, []);
   // Interruptor de liberación del POS. Default BLOQUEADO: una terminal recién
   // activada no debe operar hasta que el server confirme que está liberada.
   const [posOps, setPosOps] = useState<PosOperations>({
@@ -341,6 +355,11 @@ export function App() {
             message: r.data.lockMessage ?? null,
           });
         }
+        // Pausa de inventario (2.6.0): el latido respalda al socket. Un
+        // servidor que no la conoce no manda el campo y no se toca nada.
+        if (r.data.inventoryPause !== undefined) {
+          applyInventoryPause(r.data.inventoryPause);
+        }
         // Dictamen 2.3.3: versión mínima forzada desde el server.
         if (r.data.updateRequired) {
           setUpdateForced(r.data.minAppVersion ?? null);
@@ -386,6 +405,7 @@ export function App() {
     if (!sessionToken) {
       disconnectPosSocket();
       setLock({ locked: false, message: null });
+      setInventoryPause(NO_INVENTORY_PAUSE);
       return;
     }
     // Avisar al cajero solo en TRANSICIONES (caída sostenida / recuperación),
@@ -425,9 +445,10 @@ export function App() {
           );
         }
       },
+      applyInventoryPause,
     );
     return () => disconnectPosSocket();
-  }, [sessionToken, queryClient]);
+  }, [sessionToken, queryClient, applyInventoryPause]);
 
   // ------------------------------------------------------------------
   // Refresco manual (botón "Actualizar" del header): re-valida contra el
@@ -566,10 +587,13 @@ export function App() {
             invoicingEnabled={posOps.invoicingEnabled}
             attendanceEnabled={posOps.attendanceEnabled}
             faceRecognitionEnabled={posOps.faceRecognitionEnabled}
+            inventoryPause={inventoryPause}
             onRefresh={refreshStatus}
           />
         )}
       </div>
+      {/* Contorno naranja: auditoría de inventario en curso (se sigue vendiendo). */}
+      <InventoryPauseOutline active={state.kind === 'pos' && inventoryPause.active} />
       {state.kind === 'pos' && lock.locked && (
         <div className="fixed inset-0 z-50">
           <InventoryLockScreen

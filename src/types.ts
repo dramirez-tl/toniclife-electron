@@ -167,6 +167,9 @@ export interface HeartbeatResponse {
   posInventoryLocked?: boolean;
   /** Leyenda a mostrar cuando posInventoryLocked=true. */
   lockMessage?: string;
+  /** Pausa de inventario para auditoría de la sucursal (2.6.0; respaldo del
+   *  socket). Ausente en servidores que no la conocen. */
+  inventoryPause?: { active: boolean; since: string | null };
   /** true si esta versión está por debajo de pos.min_app_version (dictamen 2.3.3). */
   updateRequired?: boolean;
   /** Versión mínima forzada configurada en el server. */

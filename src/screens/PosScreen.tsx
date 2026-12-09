@@ -71,6 +71,8 @@ import { CurrentPromotionsModal } from '@/components/pos/CurrentPromotionsModal'
 import { PaymentModal } from '@/components/pos/PaymentModal';
 import { RecentSales, type SalesRange } from '@/components/pos/RecentSales';
 import { GlobalGateBanner, GlobalGateScreen } from '@/components/pos/GlobalGateScreen';
+import { InventoryPauseStrip } from '@/components/pos/InventoryPauseStrip';
+import type { PosInventoryPauseState } from '@/lib/inventoryPause';
 import { GlobalInvoiceModal } from '@/components/pos/GlobalInvoiceModal';
 import { gateBlocks, gateWarns } from '@/lib/globalGate';
 import { isCfdiCountry } from '@/lib/invoiceEligibility';
@@ -191,6 +193,8 @@ interface PosScreenProps {
   attendanceEnabled?: boolean;
   /** El Checador de esta caja reconoce por el rostro (interruptor por caja). */
   faceRecognitionEnabled?: boolean;
+  /** Pausa de inventario para auditoría (2.6.0): solo se avisa; se vende igual. */
+  inventoryPause?: PosInventoryPauseState;
   /** Re-valida contra el server (gate + datos) sin recargar la app. */
   onRefresh?: () => Promise<{
     ok: boolean;
@@ -236,6 +240,7 @@ export function PosScreen({
   invoicingEnabled = true,
   attendanceEnabled = false,
   faceRecognitionEnabled = false,
+  inventoryPause,
   onRefresh,
 }: PosScreenProps) {
   // Rollout: cuerpo bloqueado ("próximamente"). El header sigue vivo para poder
@@ -2022,6 +2027,11 @@ export function PosScreen({
           summary={pickupInfo}
           onView={() => setPickupOpen(true)}
         />
+      )}
+
+      {/* Auditoría de inventario en curso: existencias congeladas, se sigue vendiendo. */}
+      {inventoryPause?.active && !posLocked && (
+        <InventoryPauseStrip pause={inventoryPause} timeZone={branch.timezone} />
       )}
 
       {/* Aviso previo: falta la global del día anterior y aún no es la hora. */}
