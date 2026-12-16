@@ -1,7 +1,7 @@
 // FiscalDataFields - Campos de datos fiscales del receptor (RFC, CP, razón
 // social, régimen, uso CFDI, correo) + método de pago CFDI (PUE/PPD).
-// Compartido por el reintento de timbrado y por "Facturar" desde la lista de
-// ventas, para que ambos pidan exactamente lo mismo.
+// Va dentro de InvoiceReceiverFields, que decide si son los del cliente o los de
+// otra persona: el cobro, el reintento y "Facturar" piden exactamente lo mismo.
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -14,41 +14,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import type { CreateFiscalDataInput, SatCatalogItem } from '@/types/pos';
-
-/** Valores del formulario (sin customerId: lo pone quien guarda). */
-export type FiscalFormValue = Omit<CreateFiscalDataInput, 'customerId'>;
-
-export const EMPTY_FISCAL_FORM: FiscalFormValue = {
-  rfc: '',
-  legalName: '',
-  fiscalRegime: '',
-  postalCode: '',
-  cfdiUse: 'G03',
-  email: '',
-};
-
-/** Obligatorios para timbrar: RFC, razón social, régimen y CP. */
-export function isFiscalFormComplete(f: FiscalFormValue): boolean {
-  return !!(
-    f.rfc.trim() &&
-    f.legalName.trim() &&
-    f.fiscalRegime &&
-    f.postalCode.trim()
-  );
-}
-
-/** Normaliza lo capturado antes de mandarlo al API (mayúsculas, sin
- *  espacios sobrantes). */
-export function normalizeFiscalForm(f: FiscalFormValue): FiscalFormValue {
-  return {
-    ...f,
-    rfc: f.rfc.trim().toUpperCase(),
-    legalName: f.legalName.trim().toUpperCase(),
-    postalCode: f.postalCode.trim(),
-    email: f.email?.trim() || undefined,
-  };
-}
+import type { FiscalFormValue } from '@/lib/invoiceReceiver';
+import type { SatCatalogItem } from '@/types/pos';
 
 interface FiscalDataFieldsProps {
   value: FiscalFormValue;
@@ -208,10 +175,10 @@ export function FiscalDataFields({
  * La factura sale al correo de quien la RECIBE. Desde el 18-nov-2026 el servidor ya no la manda
  * al correo del distribuidor cuando está a nombre de otra persona (folio 146418).
  */
-export const INVOICE_EMAIL_HINT =
+const INVOICE_EMAIL_HINT =
   'Si la factura va a nombre de otra persona, escribe aquí SU correo. Sin correo no se envía sola: se reenvía desde el detalle de la venta.';
 
-export function FField({
+function FField({
   label,
   full,
   children,

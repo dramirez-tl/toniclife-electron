@@ -230,6 +230,8 @@ export interface Sale {
   /** Resumen de la factura nominativa viva (GET /pos/sales/:id y respuesta
    *  de POST /pos/sales/:id/stamp): folio, estado y envío por correo. */
   invoice?: InvoiceSummary;
+  /** Factura pedida «a otro nombre» que no se alcanzó a timbrar: lo que se capturó. */
+  invoiceDraftReceiver?: InvoiceReceiverInput;
   /** Factura GLOBAL viva que incluye esta venta (pos_sales.global_invoice_id).
    *  Con valor, la venta ya no admite CFDI nominativa. Ausente en APIs
    *  anteriores. */
@@ -1193,11 +1195,23 @@ export interface CreateFiscalDataInput {
   paymentFormCode?: string;
 }
 
+/** Receptor de UNA factura, «a otro nombre»: viaja con ella y no toca la ficha del cliente. */
+export interface InvoiceReceiverInput {
+  rfc: string;
+  legalName: string;
+  fiscalRegime: string;
+  postalCode: string;
+  cfdiUse?: string | null;
+  email?: string | null;
+}
+
 /** Datos fiscales capturados en el PaymentModal para una venta con factura. */
 export interface InvoiceRequest {
   fiscalData: CreateFiscalDataInput;
   /** PUE = pago en una sola exhibicion, PPD = parcialidades/diferido. */
   invoicePaymentMethod: 'PUE' | 'PPD';
+  /** true = «a otro nombre»: fiscalData es solo para esta factura y no se guarda en la ficha. */
+  otherName?: boolean;
 }
 
 /** Cuerpo de error del módulo de facturación (BillingErrorFilter). */
@@ -1472,6 +1486,9 @@ export interface InvoiceSummary {
   emailedTo: string | null;
   /** Veces que se ha enviado (invoices.email_count). */
   emailCount: number;
+  /** Solo «a otro nombre»: lo que se capturó para esta factura. Un API anterior
+   *  no lo manda. */
+  capturedReceiver?: InvoiceReceiverInput | null;
 }
 
 /** Respuesta de POST /pos/sales/:id/invoice-email (InvoiceEmailResultDto). */

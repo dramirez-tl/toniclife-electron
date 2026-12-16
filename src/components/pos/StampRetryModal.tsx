@@ -17,21 +17,26 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { useFiscalCatalogs } from '@/hooks/usePos';
-import { posApi } from '@/lib/posApi';
+import { useFiscalCatalogs, usePosCustomerFiscalData } from '@/hooks/usePos';
 import { notifyInvoiceStamped } from '@/lib/invoiceEmail';
-import type { CreateFiscalDataInput } from '@/types/pos';
 import {
-  FiscalDataFields,
+  activeForm,
+  emptyInvoiceForm,
   isFiscalFormComplete,
-  normalizeFiscalForm,
-} from './FiscalDataFields';
+  issueInvoice,
+  toInvoiceRequest,
+  withOtherReceiver,
+  withSavedFiscalData,
+  type InvoiceForm,
+} from '@/lib/invoiceReceiver';
+import type { InvoiceRequest } from '@/types/pos';
+import { InvoiceReceiverFields } from './InvoiceReceiverFields';
 
 export interface StampRetryState {
   saleId: string;
   saleNumber: string;
-  fiscalData: CreateFiscalDataInput;
-  invoicePaymentMethod: 'PUE' | 'PPD';
+  /** Lo que se pidió al cobrar (a nombre del cliente o a otro nombre). */
+  invoice: InvoiceRequest;
   /** La venta tiene un cobro "Por definir": el API exige PPD (PUE deshabilitado). */
   ppdRequired?: boolean;
   error: string;
@@ -49,34 +54,55 @@ export function StampRetryModal({
   onStamped,
 }: StampRetryModalProps) {
   const { data: catalogs } = useFiscalCatalogs(!!state);
-  const [fiscal, setFiscal] = useState<CreateFiscalDataInput | null>(null);
+  const [form, setForm] = useState<InvoiceForm | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'PUE' | 'PPD'>('PUE');
   const [error, setError] = useState('');
   const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     if (state) {
-      setFiscal({ ...state.fiscalData });
-      setPaymentMethod(state.invoicePaymentMethod);
+      const { fiscalData, invoicePaymentMethod, otherName } = state.invoice;
+      setForm(
+        otherName
+          ? withOtherReceiver(emptyInvoiceForm(), fiscalData)
+          : { ...emptyInvoiceForm(), customer: { ...fiscalData } },
+      );
+      setPaymentMethod(invoicePaymentMethod);
       setError(state.error);
       setRetrying(false);
     }
   }, [state]);
 
-  if (!state || !fiscal) return null;
+  // Se pidió a otro nombre: los datos del cliente quedan a la mano por si el
+  // cajero decide mejor facturarle a él (sin teclearlos).
+  const otherName = state?.invoice.otherName === true;
+  const { data: savedRows } = usePosCustomerFiscalData(
+    state?.invoice.fiscalData.customerId,
+    otherName,
+  );
+  useEffect(() => {
+    if (otherName && savedRows) {
+      setForm((f) => (f && !f.saved ? withSavedFiscalData(f, savedRows) : f));
+    }
+  }, [otherName, savedRows]);
 
-  const complete = isFiscalFormComplete(fiscal);
+  if (!state || !form) return null;
+
+  const complete = isFiscalFormComplete(activeForm(form));
 
   async function handleRetry() {
-    if (!fiscal || !complete || !state) return;
+    if (!form || !complete || !state) return;
     setRetrying(true);
     setError('');
     try {
-      await posApi.saveFiscalData({
-        ...normalizeFiscalForm(fiscal),
-        customerId: fiscal.customerId,
-      });
-      const stamped = await posApi.stampSale(state.saleId, paymentMethod);
+      const stamped = await issueInvoice(
+        state.saleId,
+        toInvoiceRequest(
+          form,
+          state.invoice.fiscalData.customerId,
+          paymentMethod,
+        ),
+      );
       // Avisa también si el correo salió o no (el API la manda al timbrar);
       // relee la venta porque la respuesta del timbrado no trae el envío.
       void notifyInvoiceStamped(state.saleId, state.saleNumber, stamped);
@@ -144,11 +170,9 @@ export function StampRetryModal({
             </Alert>
           )}
 
-          <FiscalDataFields
-            value={fiscal}
-            onChange={(patch) =>
-              setFiscal((f) => (f ? { ...f, ...patch } : f))
-            }
+          <InvoiceReceiverFields
+            form={form}
+            onChange={(update) => setForm((f) => (f ? update(f) : f))}
             catalogs={catalogs}
             paymentMethod={paymentMethod}
             onPaymentMethodChange={setPaymentMethod}

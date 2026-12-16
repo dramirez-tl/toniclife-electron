@@ -113,9 +113,14 @@ async function syncOne(q: QueuedSale): Promise<boolean> {
       { duration: 8000 },
     );
     if (q.invoice) {
+      // A otro nombre los datos no están en ninguna ficha: se dicen aquí para
+      // que no se timbre por descuido con los del cliente.
+      const asked = q.invoice.otherName
+        ? `factura a otro nombre (${q.invoice.fiscalData.legalName}, RFC ${q.invoice.fiscalData.rfc})`
+        : 'factura';
       toast.info(
-        `La venta ${finalNumber} pidió factura: tímbrala desde Ventas recientes.`,
-        { duration: 10000 },
+        `La venta ${finalNumber} pidió ${asked}: tímbrala desde Ventas recientes.`,
+        { duration: q.invoice.otherName ? 30000 : 10000 },
       );
     }
     emitSynced(q, finalNumber);

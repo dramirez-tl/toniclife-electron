@@ -29,6 +29,7 @@ vi.stubGlobal('window', {
   },
 });
 
+import { toast } from 'sonner';
 import { syncOutbox } from './outboxSync';
 import { SEASONAL_ENGINE_LEVEL } from './seasonalPromotions';
 import {
@@ -201,5 +202,47 @@ describe('cola local: la venta de un envío que ya no recibe ventas', () => {
     const [stuck] = useSalesOutboxStore.getState().items;
     expect(stuck.needsAttention).toBe(true);
     expect(stuck.createInput.delivery?.shipmentKey).toBe('key-1');
+  });
+});
+
+// «Facturar a otro nombre» (16-dic-2026): sin conexión la factura se pide al sincronizar, y los
+// datos de otra persona no están en ninguna ficha.
+describe('cola local: la venta que pidió factura', () => {
+  const FISCAL = {
+    customerId: 'cust-1',
+    rfc: 'CEJ200202XY3',
+    legalName: 'COMERCIAL EJEMPLO',
+    fiscalRegime: '601',
+    postalCode: '76000',
+  };
+
+  beforeEach(() => {
+    vi.mocked(toast.info).mockClear();
+    mocks.createSale
+      .mockReset()
+      .mockResolvedValue({ id: 'sale-1', saleNumber: 'V-1' });
+    mocks.processPayment.mockReset().mockResolvedValue({ saleNumber: 'V-1' });
+  });
+
+  it.each([
+    [true, /otro nombre \(COMERCIAL EJEMPLO, RFC CEJ200202XY3\)/],
+    [undefined, /pidió factura: tímbrala/],
+  ])('avisa a nombre de quién se pidió (otro nombre: %s)', async (otherName, text) => {
+    const q = {
+      ...queued('33333333-3333-4333-8333-333333333333'),
+      invoice: {
+        fiscalData: FISCAL,
+        invoicePaymentMethod: 'PUE' as const,
+        otherName,
+      },
+    };
+    useSalesOutboxStore.setState({ items: [q], hydrated: true, syncing: false });
+
+    await syncOutbox();
+
+    expect(toast.info).toHaveBeenCalledWith(
+      expect.stringMatching(text),
+      expect.anything(),
+    );
   });
 });

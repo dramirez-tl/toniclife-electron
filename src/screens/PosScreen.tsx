@@ -100,6 +100,7 @@ import {
 } from '@/lib/apiError';
 import { isTransientApiError } from '@/lib/api';
 import { notifyInvoiceStamped } from '@/lib/invoiceEmail';
+import { issueInvoice } from '@/lib/invoiceReceiver';
 import {
   getRegistersWithRetry,
   noCashRegisterMessage,
@@ -1428,15 +1429,12 @@ export function PosScreen({
       setPaymentOpen(false);
       if (askAfterCharge) askAboutShipment(askAfterCharge, result.saleNumber);
 
-      // Facturacion CFDI: guardar datos fiscales del cliente y timbrar.
+      // Facturacion CFDI: guardar datos fiscales del cliente y timbrar («a otro
+      // nombre» no guarda nada en su ficha: ver lib/invoiceReceiver).
       // Si falla, abrimos el modal de reintento (la venta YA quedo cobrada).
       if (invoice) {
         try {
-          await posApi.saveFiscalData(invoice.fiscalData);
-          const stamped = await posApi.stampSale(
-            saleId,
-            invoice.invoicePaymentMethod,
-          );
+          const stamped = await issueInvoice(saleId, invoice);
           // Avisa también si el correo salió o no (el API la manda al timbrar);
           // relee la venta porque la respuesta del timbrado no trae el envío.
           void notifyInvoiceStamped(saleId, result.saleNumber, stamped);
@@ -1447,8 +1445,7 @@ export function PosScreen({
           setStampRetry({
             saleId,
             saleNumber: result.saleNumber,
-            fiscalData: invoice.fiscalData,
-            invoicePaymentMethod: invoice.invoicePaymentMethod,
+            invoice,
             // Cobro "Por definir" => el reintento no debe ofrecer PUE.
             ppdRequired: payments.some(
               (p) =>

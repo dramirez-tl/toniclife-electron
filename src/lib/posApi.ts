@@ -72,6 +72,7 @@ import type {
   GlobalPreview,
   InvoiceDetail,
   InvoiceEmailResult,
+  InvoiceReceiverInput,
 } from '@/types/pos';
 import type { GlobalGate } from './globalGate';
 
@@ -792,9 +793,12 @@ class PosApi {
   async stampSale(
     saleId: string,
     invoicePaymentMethod: 'PUE' | 'PPD' = 'PUE',
+    /** Solo «a otro nombre»: receptor de esta factura (la ficha no se toca). */
+    receiver?: InvoiceReceiverInput,
   ): Promise<Sale> {
     const { data } = await api.post(`/pos/sales/${saleId}/stamp`, {
       paymentMethod: invoicePaymentMethod,
+      ...(receiver ? { receiver } : {}),
     });
     return data;
   }

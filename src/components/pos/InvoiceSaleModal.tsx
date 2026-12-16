@@ -4,7 +4,8 @@
 // Flujo: carga el detalle de la venta + datos fiscales guardados del cliente
 // (si no tiene, formulario vacío con su RFC), captura/corrige, y al confirmar
 // guarda los datos fiscales (POST /billing/fiscal-data) y timbra
-// (POST /pos/sales/:id/stamp). Regla única del negocio: que NO esté en una
+// (POST /pos/sales/:id/stamp). «A otro nombre» no guarda nada en la ficha.
+// Regla única del negocio: que NO esté en una
 // factura global y que sea del mes natural en curso; el API lo vuelve a
 // validar (fail-closed) y aquí se refleja con invoiceEligibility. NUNCA se
 // manda acknowledgeGlobal desde el POS.
@@ -35,12 +36,16 @@ import {
   invoiceEligibility,
 } from '@/lib/invoiceEligibility';
 import {
-  EMPTY_FISCAL_FORM,
-  FiscalDataFields,
+  activeForm,
+  emptyInvoiceForm,
   isFiscalFormComplete,
-  normalizeFiscalForm,
-  type FiscalFormValue,
-} from './FiscalDataFields';
+  issueInvoice,
+  toInvoiceRequest,
+  withOtherReceiver,
+  withSavedFiscalData,
+  type InvoiceForm,
+} from '@/lib/invoiceReceiver';
+import { InvoiceReceiverFields } from './InvoiceReceiverFields';
 
 interface InvoiceSaleModalProps {
   /** Venta a facturar; null = cerrado. */
@@ -65,13 +70,14 @@ export function InvoiceSaleModal({
 }: InvoiceSaleModalProps) {
   const open = !!saleId;
   const qc = useQueryClient();
-  const { data: sale, isLoading: loadingSale } = usePosSale(
-    saleId ?? undefined,
-    open,
-  );
+  const {
+    data: sale,
+    isLoading: loadingSale,
+    isFetching: refreshingSale,
+  } = usePosSale(saleId ?? undefined, open);
   const { data: catalogs } = useFiscalCatalogs(open);
 
-  const [fiscal, setFiscal] = useState<FiscalFormValue>(EMPTY_FISCAL_FORM);
+  const [form, setForm] = useState<InvoiceForm>(emptyInvoiceForm);
   const [paymentMethod, setPaymentMethod] = useState<'PUE' | 'PPD'>('PUE');
   const [loadingFiscal, setLoadingFiscal] = useState(false);
   const [prefilledFor, setPrefilledFor] = useState<string | null>(null);
@@ -81,7 +87,7 @@ export function InvoiceSaleModal({
   // Reset al abrir otra venta.
   useEffect(() => {
     if (open) {
-      setFiscal(EMPTY_FISCAL_FORM);
+      setForm(emptyInvoiceForm());
       setPaymentMethod('PUE');
       setPrefilledFor(null);
       setError('');
@@ -93,30 +99,30 @@ export function InvoiceSaleModal({
   // venta). Sin datos (404 / lista vacía): formulario con el RFC de la venta.
   const customerId = sale?.customerId;
   const saleRfc = sale?.customerRfc;
+  // Ya se había pedido «a otro nombre» y no se alcanzó a timbrar: se reabre así,
+  // para no facturarla por descuido con los datos del cliente.
+  const draftReceiver = sale?.invoiceDraftReceiver;
   useEffect(() => {
     if (!open || !saleId || !customerId || prefilledFor === saleId) return;
+    // La copia en memoria puede ser de antes del intento «a otro nombre».
+    if (refreshingSale) return;
     let cancelled = false;
     setLoadingFiscal(true);
     void (async () => {
       try {
         const rows = await posApi.getCustomerFiscalData(customerId);
         if (cancelled) return;
-        const fd = rows.find((r) => r.isDefault) ?? rows[0];
-        if (fd) {
-          setFiscal({
-            rfc: fd.rfc ?? '',
-            legalName: fd.legalName ?? '',
-            fiscalRegime: fd.taxRegime ?? '',
-            postalCode: fd.postalCode ?? '',
-            cfdiUse: fd.defaultCfdiUse ?? 'G03',
-            email: fd.email ?? '',
-          });
-        } else {
-          setFiscal({ ...EMPTY_FISCAL_FORM, rfc: saleRfc ?? '' });
-        }
+        setForm(
+          withOtherReceiver(
+            withSavedFiscalData(emptyInvoiceForm(saleRfc), rows),
+            draftReceiver,
+          ),
+        );
       } catch {
         // Sin red o error del API: el cajero captura a mano.
-        if (!cancelled) setFiscal({ ...EMPTY_FISCAL_FORM, rfc: saleRfc ?? '' });
+        if (!cancelled) {
+          setForm(withOtherReceiver(emptyInvoiceForm(saleRfc), draftReceiver));
+        }
       } finally {
         if (!cancelled) {
           setLoadingFiscal(false);
@@ -127,7 +133,15 @@ export function InvoiceSaleModal({
     return () => {
       cancelled = true;
     };
-  }, [open, saleId, customerId, saleRfc, prefilledFor]);
+  }, [
+    open,
+    saleId,
+    customerId,
+    saleRfc,
+    draftReceiver,
+    prefilledFor,
+    refreshingSale,
+  ]);
 
   // PUE por defecto; PPD solo cuando la venta tiene un cobro "Por definir"
   // (el API rechaza PUE ahí). OJO: "T. Credito" (método `credit`) es TARJETA
@@ -156,7 +170,7 @@ export function InvoiceSaleModal({
         invoicingEnabled,
       })
     : null;
-  const complete = isFiscalFormComplete(fiscal);
+  const complete = isFiscalFormComplete(activeForm(form));
   const canStamp =
     !!sale && !!eligibility?.eligible && complete && !stamping && !loadingFiscal;
   const fmt = (n: number) => posApi.formatCurrency(n, currencySymbol);
@@ -166,11 +180,10 @@ export function InvoiceSaleModal({
     setStamping(true);
     setError('');
     try {
-      await posApi.saveFiscalData({
-        ...normalizeFiscalForm(fiscal),
-        customerId: sale.customerId,
-      });
-      const stamped = await posApi.stampSale(sale.id, paymentMethod);
+      const stamped = await issueInvoice(
+        sale.id,
+        toInvoiceRequest(form, sale.customerId, paymentMethod),
+      );
       // Avisa también si el correo salió o no (el API la manda al timbrar);
       // relee la venta porque la respuesta del timbrado no trae el envío.
       void notifyInvoiceStamped(sale.id, sale.saleNumber, stamped);
@@ -179,7 +192,9 @@ export function InvoiceSaleModal({
       onStamped?.();
       onClose();
     } catch (err) {
-      // El modal queda abierto para corregir y reintentar.
+      // El modal queda abierto para corregir y reintentar. La venta se relee:
+      // el API guardó a nombre de quién se pidió.
+      void qc.invalidateQueries({ queryKey: [...posKeys.all, 'sale', sale.id] });
       setError(
         getApiErrorMessage(
           err,
@@ -272,14 +287,15 @@ export function InvoiceSaleModal({
                 </Alert>
               )}
 
-              {loadingFiscal ? (
+              {loadingFiscal ||
+              (!!customerId && prefilledFor !== saleId) ? (
                 <div className="text-xs text-muted-foreground">
                   Cargando datos fiscales del cliente...
                 </div>
               ) : (
-                <FiscalDataFields
-                  value={fiscal}
-                  onChange={(patch) => setFiscal((f) => ({ ...f, ...patch }))}
+                <InvoiceReceiverFields
+                  form={form}
+                  onChange={setForm}
                   catalogs={catalogs}
                   paymentMethod={paymentMethod}
                   onPaymentMethodChange={setPaymentMethod}

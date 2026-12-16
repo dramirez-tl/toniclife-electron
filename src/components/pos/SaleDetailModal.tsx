@@ -469,13 +469,19 @@ export function SaleDetailModal({
   }
 
   /** Abre el formulario de reenvío con el último destinatario o, si nunca se
-   *  envió, con el correo fiscal guardado del cliente (404 = sin datos). */
+   *  envió, con el correo fiscal guardado del cliente (404 = sin datos). Una
+   *  factura «a otro nombre» no propone el correo del cliente: es de otro. */
   async function handleShowResend() {
     if (!sale) return;
     setShowResend(true);
     const last = firstRecipient(sale.invoice?.emailedTo);
     if (last) {
       setResendEmail(last);
+      return;
+    }
+    const other = sale.invoice?.capturedReceiver;
+    if (other) {
+      if (other.email) setResendEmail(other.email);
       return;
     }
     if (!sale.customerId) return;
@@ -872,6 +878,14 @@ export function SaleDetailModal({
                       {sale.invoice?.satUuid ?? sale.invoiceUuid}
                     </span>
                   </div>
+                  {sale.invoice?.capturedReceiver && (
+                    <div className="text-muted-foreground">
+                      Facturada a otro nombre:{' '}
+                      <span className="text-foreground">
+                        {sale.invoice.receiverName}
+                      </span>
+                    </div>
+                  )}
                   {/* Estado del correo sólo cuando el API adjunta `invoice`
                       (API anterior: sólo trae invoiceUuid y no se sabe si se
                       envió; no afirmar "sin enviar" ni ofrecer reenvío). */}

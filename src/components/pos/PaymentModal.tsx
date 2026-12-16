@@ -2,10 +2,10 @@
 //
 // Flujo:
 //   - Metodo de pago unico (efectivo con calculo de cambio, o tarjeta/transfer).
-//   - Si hay cliente seleccionado: opcion "requiere factura" -> formulario
-//     fiscal (RFC, razon social, regimen, CP, uso CFDI, email, PUE/PPD).
+//   - Si hay cliente seleccionado: opcion "requiere factura" -> a nombre del
+//     cliente o a otro nombre, y sus datos fiscales (InvoiceReceiverFields).
 //   - Al confirmar devuelve { payments, invoice? } a PosScreen, que crea la
-//     venta, procesa el pago y (si aplica) guarda datos fiscales + timbra.
+//     venta, procesa el pago y (si aplica) timbra (lib/invoiceReceiver).
 
 import { useEffect, useMemo, useState } from 'react';
 import { Banknote, CreditCard, ArrowLeftRight, Check, FileText, X } from 'lucide-react';
@@ -31,7 +31,15 @@ import {
 import { cn } from '@/lib/utils';
 import { posApi } from '@/lib/posApi';
 import { useFiscalCatalogs, usePosCustomerFiscalData } from '@/hooks/usePos';
-import { INVOICE_EMAIL_HINT } from '@/components/pos/FiscalDataFields';
+import {
+  activeForm,
+  emptyInvoiceForm,
+  isFiscalFormComplete,
+  toInvoiceRequest,
+  withSavedFiscalData,
+  type InvoiceForm,
+} from '@/lib/invoiceReceiver';
+import { InvoiceReceiverFields } from '@/components/pos/InvoiceReceiverFields';
 import {
   PosPaymentMethod,
   type CreatePaymentInput,
@@ -75,15 +83,6 @@ const METHODS: Array<{ method: PosPaymentMethod; label: string }> = [
 
 const QUICK_AMOUNTS = [50, 100, 200, 500, 1000];
 
-const EMPTY_FISCAL = {
-  rfc: '',
-  legalName: '',
-  fiscalRegime: '',
-  postalCode: '',
-  cfdiUse: 'G03',
-  email: '',
-};
-
 function methodIcon(method: PosPaymentMethod) {
   if (method === PosPaymentMethod.CASH || method === PosPaymentMethod.USD_CASH) {
     return <Banknote className="size-4" />;
@@ -124,7 +123,7 @@ export function PaymentModal({
     Array<{ method: PosPaymentMethod; amount: string }>
   >([]);
   const [wantsInvoice, setWantsInvoice] = useState(false);
-  const [fiscal, setFiscal] = useState(EMPTY_FISCAL);
+  const [form, setForm] = useState<InvoiceForm>(emptyInvoiceForm);
   const [invoicePaymentMethod, setInvoicePaymentMethod] = useState<
     'PUE' | 'PPD'
   >('PUE');
@@ -144,7 +143,7 @@ export function PaymentModal({
       setSplitMode(false);
       setSplitPayments([]);
       setWantsInvoice(false);
-      setFiscal({ ...EMPTY_FISCAL, rfc: customerRfc ?? '' });
+      setForm(emptyInvoiceForm(customerRfc));
       setInvoicePaymentMethod('PUE');
       setPrefilled(false);
     }
@@ -153,15 +152,7 @@ export function PaymentModal({
   // Pre-llenar con los datos fiscales guardados del cliente (una vez).
   useEffect(() => {
     if (wantsInvoice && !prefilled && existingFiscal && existingFiscal[0]) {
-      const fd = existingFiscal[0];
-      setFiscal({
-        rfc: fd.rfc ?? '',
-        legalName: fd.legalName ?? '',
-        fiscalRegime: fd.taxRegime ?? '',
-        postalCode: fd.postalCode ?? '',
-        cfdiUse: fd.defaultCfdiUse ?? 'G03',
-        email: fd.email ?? '',
-      });
+      setForm((f) => withSavedFiscalData(f, existingFiscal));
       setPrefilled(true);
     }
   }, [wantsInvoice, prefilled, existingFiscal]);
@@ -196,11 +187,7 @@ export function PaymentModal({
   );
 
   const fiscalComplete =
-    !wantsInvoice ||
-    (fiscal.rfc.trim() &&
-      fiscal.legalName.trim() &&
-      fiscal.fiscalRegime &&
-      fiscal.postalCode.trim());
+    !wantsInvoice || isFiscalFormComplete(activeForm(form));
 
   // Multi-pago: la suma de los pagos debe igualar el total exacto.
   const splitTotal = useMemo(
@@ -215,10 +202,6 @@ export function PaymentModal({
     (splitMode ? splitOk : isCash ? receivedNum >= total : true) &&
     fiscalComplete &&
     !isProcessing;
-
-  function setF(k: keyof typeof EMPTY_FISCAL, v: string) {
-    setFiscal((f) => ({ ...f, [k]: v }));
-  }
 
   function enterSplitMode() {
     // Inicia con un pago en efectivo por el total; el cajero ajusta.
@@ -275,18 +258,7 @@ export function PaymentModal({
 
     let invoice: InvoiceRequest | undefined;
     if (wantsInvoice && customerId && invoicingEnabled) {
-      invoice = {
-        fiscalData: {
-          customerId,
-          rfc: fiscal.rfc.trim().toUpperCase(),
-          legalName: fiscal.legalName.trim().toUpperCase(),
-          fiscalRegime: fiscal.fiscalRegime,
-          postalCode: fiscal.postalCode.trim(),
-          cfdiUse: fiscal.cfdiUse || undefined,
-          email: fiscal.email.trim() || undefined,
-        },
-        invoicePaymentMethod,
-      };
+      invoice = toInvoiceRequest(form, customerId, invoicePaymentMethod);
     }
     void onConfirm(payments, invoice);
   }
@@ -582,122 +554,15 @@ export function PaymentModal({
               </Label>
 
               {wantsInvoice && (
-                <div className="mt-3 grid grid-cols-2 gap-3">
-                  <FField label="RFC *">
-                    <Input
-                      value={fiscal.rfc}
-                      onChange={(e) =>
-                        setF('rfc', e.target.value.toUpperCase())
-                      }
-                      maxLength={13}
-                      className="font-mono"
-                    />
-                  </FField>
-                  <FField label="Codigo postal *">
-                    <Input
-                      value={fiscal.postalCode}
-                      onChange={(e) =>
-                        setF(
-                          'postalCode',
-                          e.target.value.replace(/\D/g, '').slice(0, 5),
-                        )
-                      }
-                      maxLength={5}
-                    />
-                  </FField>
-                  <FField label="Razon social *" full>
-                    <Input
-                      value={fiscal.legalName}
-                      onChange={(e) =>
-                        setF('legalName', e.target.value.toUpperCase())
-                      }
-                    />
-                  </FField>
-                  <FField label="Regimen fiscal *" full>
-                    <Select
-                      value={fiscal.fiscalRegime}
-                      onValueChange={(v) => setF('fiscalRegime', v)}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="Selecciona..." />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(catalogs?.regimes ?? []).map((r) => (
-                          <SelectItem key={r.Value} value={r.Value}>
-                            {r.Value} — {r.Name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </FField>
-                  <FField label="Uso CFDI" full>
-                    <Select
-                      value={fiscal.cfdiUse}
-                      onValueChange={(v) => setF('cfdiUse', v)}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="Selecciona..." />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(catalogs?.cfdiUses ?? []).map((u) => (
-                          <SelectItem key={u.Value} value={u.Value}>
-                            {u.Value} — {u.Name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </FField>
-                  <FField label="Correo de quien recibe la factura (opcional)" full>
-                    <Input
-                      type="email"
-                      value={fiscal.email}
-                      onChange={(e) => setF('email', e.target.value)}
-                    />
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {INVOICE_EMAIL_HINT}
-                    </p>
-                  </FField>
-                  <FField label="Metodo de pago CFDI" full>
-                    <div
-                      className="flex gap-2"
-                      role="group"
-                      aria-label="Metodo de pago CFDI"
-                    >
-                      {(['PUE', 'PPD'] as const).map((pm) => (
-                        <Button
-                          key={pm}
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setInvoicePaymentMethod(pm)}
-                          disabled={ppdRequired && pm === 'PUE'}
-                          aria-pressed={invoicePaymentMethod === pm}
-                          title={
-                            ppdRequired && pm === 'PUE'
-                              ? 'Cobro "Por definir": la factura debe ser PPD'
-                              : undefined
-                          }
-                          className={cn(
-                            'flex-1',
-                            invoicePaymentMethod === pm &&
-                              'border-primary bg-primary/10 text-primary hover:bg-primary/10 hover:text-primary',
-                          )}
-                        >
-                          {pm}
-                          {pm === 'PUE'
-                            ? ' — una exhibicion'
-                            : ' — diferido'}
-                        </Button>
-                      ))}
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {ppdRequired
-                        ? 'Cobro "Por definir": la factura debe ser PPD (forma 99); Contabilidad emite despues el complemento de pago con el cobro real.'
-                        : invoicePaymentMethod === 'PPD'
-                          ? 'PPD: forma de pago 99 "Por definir"; Contabilidad emite despues el complemento de pago.'
-                          : 'PUE: pago en una sola exhibicion con la forma de pago del cobro.'}
-                    </p>
-                  </FField>
+                <div className="mt-3">
+                  <InvoiceReceiverFields
+                    form={form}
+                    onChange={setForm}
+                    catalogs={catalogs}
+                    paymentMethod={invoicePaymentMethod}
+                    onPaymentMethodChange={setInvoicePaymentMethod}
+                    ppdRequired={ppdRequired}
+                  />
                 </div>
               )}
             </div>
@@ -720,24 +585,5 @@ export function PaymentModal({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function FField({
-  label,
-  full,
-  children,
-}: {
-  label: string;
-  full?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className={full ? 'col-span-2' : ''}>
-      <Label className="mb-1 block text-xs font-medium text-muted-foreground">
-        {label}
-      </Label>
-      {children}
-    </div>
   );
 }
