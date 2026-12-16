@@ -17,8 +17,21 @@ import type {
   PickupOrderReceiptInput,
 } from './receipts';
 import type { QuotePayload } from '../src/lib/quoteHtml';
+import type { StaffToolsSession } from '../src/lib/staffTools';
 
 type PrinterOpResult = { ok: true } | { ok: false; error: string };
+
+/** Escucha un aviso del main; devuelve cómo dejar de escucharlo. */
+function subscribe<A extends unknown[]>(
+  channel: string,
+  cb: (...args: A) => void,
+): () => void {
+  const listener = (_evt: unknown, ...args: unknown[]) => cb(...(args as A));
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
 
 const api = {
   hardware: {
@@ -40,6 +53,32 @@ const api = {
       ipcRenderer.invoke('staffHandoff:save', payload),
     take: (): Promise<unknown> => ipcRenderer.invoke('staffHandoff:take'),
     clear: (): Promise<void> => ipcRenderer.invoke('staffHandoff:clear'),
+  },
+  // Ventana «Herramientas» del modo staff (electron/staff-tools.ts). El main
+  // comprueba desde qué ventana llega cada llamada.
+  staffTools: {
+    // Desde la caja, dueña de la sesión.
+    open: (session: StaffToolsSession, focus: boolean): Promise<boolean> =>
+      ipcRenderer.invoke('staffTools:open', session, focus),
+    sync: (session: StaffToolsSession | null): Promise<void> =>
+      ipcRenderer.invoke('staffTools:sync', session),
+    onRefreshRequest: (
+      renew: (staleToken: string) => Promise<string | null>,
+    ): (() => void) =>
+      subscribe('staffTools:refreshRequest', (id: number, staleToken: string) => {
+        void renew(staleToken)
+          .catch(() => null)
+          .then((token) => ipcRenderer.invoke('staffTools:refreshed', id, token));
+      }),
+    onActivity: (cb: () => void): (() => void) => subscribe('staffTools:activity', cb),
+    // Desde la ventana de herramientas.
+    getSession: (): Promise<StaffToolsSession | null> =>
+      ipcRenderer.invoke('staffTools:getSession'),
+    onSession: (cb: (session: StaffToolsSession) => void): (() => void) =>
+      subscribe('staffTools:session', cb),
+    refresh: (staleToken: string): Promise<string | null> =>
+      ipcRenderer.invoke('staffTools:refresh', staleToken),
+    activity: (): Promise<void> => ipcRenderer.invoke('staffTools:activity'),
   },
   // Cola local de ventas guardadas sin conexión (sales-outbox.json, atómico).
   outbox: {

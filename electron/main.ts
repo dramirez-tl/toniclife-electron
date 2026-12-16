@@ -10,7 +10,6 @@ import {
   app,
   BrowserWindow,
   ipcMain,
-  Menu,
   session as electronSession,
   shell,
 } from 'electron';
@@ -35,7 +34,10 @@ import {
   saveStaffHandoff,
   takeStaffHandoff,
 } from './staff-handoff';
+import { closeStaffTools, setupStaffTools } from './staff-tools';
 import { startGoogleSignIn, cancelGoogleSignIn } from './google';
+import { attachEditMenu, guardNavigation } from './window-guards';
+import { STAFF_TOOLS_WINDOW } from '../src/lib/staffTools';
 import {
   loadPrinterConfig,
   savePrinterConfig,
@@ -151,18 +153,7 @@ function createWindow(): void {
   // Abrir maximizada (POS de mostrador). El 1280x800 queda como tamaño al restaurar.
   mainWindow.maximize();
 
-  // ===== Hardening de navegación (dictamen 2.2.3) =====
-  // El POS es una SPA local: no hay razón legítima para navegar a otro sitio
-  // ni abrir ventanas nuevas — un enlace malicioso/typo quedaría bloqueado.
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    const allowed =
-      (VITE_DEV_SERVER_URL && url.startsWith(VITE_DEV_SERVER_URL)) ||
-      url.startsWith('file://');
-    if (!allowed) {
-      event.preventDefault();
-    }
-  });
+  guardNavigation(mainWindow, VITE_DEV_SERVER_URL);
 
   // ESCALA ADAPTATIVA para pantallas chicas (ej. monitores 1280x1024 5:4 de
   // sucursal): la UI está diseñada para ~1440px+ de ancho; en ventanas más
@@ -187,27 +178,7 @@ function createWindow(): void {
   mainWindow.on('maximize', applyAdaptiveZoomDebounced);
   mainWindow.on('unmaximize', applyAdaptiveZoomDebounced);
 
-  // Menú contextual (clic derecho) en campos de texto: Electron NO trae uno
-  // por defecto, así que "pegar" con el mouse no existía — el cajero copiaba
-  // un número de distribuidor y no podía pegarlo en el buscador. Cortar/
-  // Copiar/Pegar en cualquier input editable; Copiar sobre texto seleccionado.
-  mainWindow.webContents.on('context-menu', (_event, params) => {
-    if (params.isEditable) {
-      Menu.buildFromTemplate([
-        { label: 'Cortar', role: 'cut', enabled: params.editFlags.canCut },
-        { label: 'Copiar', role: 'copy', enabled: params.editFlags.canCopy },
-        { label: 'Pegar', role: 'paste', enabled: params.editFlags.canPaste },
-        { type: 'separator' },
-        {
-          label: 'Seleccionar todo',
-          role: 'selectAll',
-          enabled: params.editFlags.canSelectAll,
-        },
-      ]).popup();
-    } else if (params.selectionText.trim()) {
-      Menu.buildFromTemplate([{ label: 'Copiar', role: 'copy' }]).popup();
-    }
-  });
+  attachEditMenu(mainWindow);
 
   if (VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(VITE_DEV_SERVER_URL);
@@ -218,8 +189,44 @@ function createWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    // Sin la caja no hay sesión que la sostenga (y dejaría el POS abierto a medias).
+    closeStaffTools();
   });
 }
+
+// Ventana «Herramientas» del modo staff: mismo build, otra pantalla (staff-tools.ts).
+// No ajusta el zoom: Chromium lo comparte entre ventanas del mismo origen, así que
+// ya hereda el que calculó la caja.
+setupStaffTools({
+  getMainWindow: () => mainWindow,
+  createWindow: (options) => {
+    const win = new BrowserWindow({
+      ...options,
+      show: false,
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+      },
+    });
+    guardNavigation(win, VITE_DEV_SERVER_URL);
+    attachEditMenu(win);
+    return win;
+  },
+  load: (win) => {
+    if (VITE_DEV_SERVER_URL) {
+      const url = new URL(VITE_DEV_SERVER_URL);
+      url.searchParams.set('window', STAFF_TOOLS_WINDOW);
+      void win.loadURL(url.toString());
+    } else {
+      void win.loadFile(path.join(RENDERER_DIST, 'index.html'), {
+        query: { window: STAFF_TOOLS_WINDOW },
+      });
+    }
+  },
+});
 
 // ============================================================================
 // IPC HANDLERS

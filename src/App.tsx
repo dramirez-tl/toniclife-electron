@@ -37,6 +37,7 @@ import {
   staffRestoreAfterUpdate,
   staffSaveHandoffForUpdate,
 } from '@/lib/staffApi';
+import { startStaffToolsBridge } from '@/lib/staffToolsBridge';
 import {
   validateLicense,
   heartbeat as sendHeartbeat,
@@ -123,6 +124,9 @@ export function App() {
   });
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const queryClient = useQueryClient();
+
+  // La ventana «Herramientas» del modo staff trabaja con la sesión de esta caja.
+  useEffect(() => startStaffToolsBridge(), []);
 
   // ------------------------------------------------------------------
   // Bootstrap: hardware + sesion + revalidacion contra server

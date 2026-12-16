@@ -115,3 +115,11 @@ export function normalizePhone(
     error: `El teléfono de ${country.name} lleva ${country.digits} dígitos (tecleaste ${digits.length}). La lada +${country.dial} se agrega sola.`,
   };
 }
+
+/** Lada + número en solo dígitos → '+52 5512345678' (para leerlo, no para guardarlo). */
+export function displayPhone(digits: string): string {
+  const match = DIALS_BY_LEN.find(
+    (c) => digits.startsWith(c.dial) && digits.length === c.dial.length + c.digits,
+  );
+  return match ? `+${match.dial} ${digits.slice(match.dial.length)}` : `+${digits}`;
+}
