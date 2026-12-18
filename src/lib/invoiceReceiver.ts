@@ -2,7 +2,7 @@
 //
 // Hasta la 2.6.0 la caja guardaba en la ficha del cliente los datos con los que se facturaba cada
 // compra: si el distribuidor pedía la factura para otra razón social o para alguien más, sus datos
-// fiscales se perdían. Desde la 2.7.0 hay dos caminos:
+// fiscales se perdían. Desde la 2.8.0 hay dos caminos:
 //   - «A nombre del cliente»: como siempre. Lo que se corrija se guarda en su ficha.
 //   - «A otro nombre»: los datos viajan solo con esa factura (`receiver`); la ficha ni se lee ni se
 //     toca.
