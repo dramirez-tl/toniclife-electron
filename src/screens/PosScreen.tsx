@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  LifeBuoy,
   LogOut,
   Clock,
   Settings,
@@ -130,6 +131,8 @@ import { cartGrossTotal, usePosCartStore } from '@/stores/pos-cart.store';
 import { useStaffSession } from '@/stores/staff-session.store';
 import { isStaffIdle, staffIdleLabel } from '@/lib/staffIdle';
 import { staffLogout } from '@/lib/staffApi';
+import { staffToolsFor } from '@/lib/staffTools';
+import { openStaffTools } from '@/lib/staffToolsBridge';
 import {
   posKeys,
   useCreateSale,
@@ -572,6 +575,11 @@ export function PosScreen({
   const staffBranch = useStaffSession((s) => s.selectedBranch);
   const staffBranches = useStaffSession((s) => s.branches);
   const staffActive = !!staffUser && !!staffBranch;
+  const staffAccessToken = useStaffSession((s) => s.accessToken);
+  const hasStaffTools = useMemo(
+    () => staffToolsFor(staffAccessToken).length > 0,
+    [staffAccessToken],
+  );
   const branch = staffActive ? staffBranch! : session.branch;
 
   // Tipo de venta en MODO STAFF: "Entrega a domicilio" (Call Center) vs
@@ -1972,6 +1980,18 @@ export function PosScreen({
               <Truck className="size-3.5" />
               Mis entregas
             </Button>
+            {hasStaffTools && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void openStaffTools({ focus: true })}
+                className="h-7 px-2 text-xs text-white/90 hover:bg-white/10 hover:text-white"
+                title="Abre las herramientas de Call Center en otra ventana"
+              >
+                <LifeBuoy className="size-3.5" />
+                Herramientas
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -2794,6 +2814,7 @@ export function PosScreen({
           toast.success(
             `Modo staff activo — operando sucursal ${b.code} — ${b.name}`,
           );
+          void openStaffTools({ focus: false });
         }}
       />
 

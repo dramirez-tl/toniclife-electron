@@ -1,6 +1,7 @@
 // Tipos compartidos por el renderer.
 
 import type { QuotePayload } from './lib/quoteHtml';
+import type { StaffToolsSession } from './lib/staffTools';
 import type { RawSystemReportLike } from './lib/systemReport';
 
 export interface HardwareInfo {
@@ -461,6 +462,20 @@ declare global {
         /** Lo lee y lo BORRA. null = no hay. */
         take: () => Promise<unknown>;
         clear: () => Promise<void>;
+      };
+      /** Ventana «Herramientas» del modo staff (electron/staff-tools.ts). */
+      staffTools: {
+        /** Desde la caja: la abre o la trae al frente. */
+        open: (session: StaffToolsSession, focus: boolean) => Promise<boolean>;
+        /** Desde la caja: token renovado, o null al terminar el modo staff. */
+        sync: (session: StaffToolsSession | null) => Promise<void>;
+        onRefreshRequest: (renew: (staleToken: string) => Promise<string | null>) => () => void;
+        onActivity: (cb: () => void) => () => void;
+        /** Desde la ventana de herramientas. */
+        getSession: () => Promise<StaffToolsSession | null>;
+        onSession: (cb: (session: StaffToolsSession) => void) => () => void;
+        refresh: (staleToken: string) => Promise<string | null>;
+        activity: () => Promise<void>;
       };
       window: {
         setTitle: (title: string) => Promise<void>;

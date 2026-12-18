@@ -245,7 +245,7 @@ export async function staffLinkGoogle(
  *  mientras el refresh volaba (logout/inactividad), no se resucita nada. */
 let refreshInFlight: Promise<boolean> | null = null;
 
-async function tryRefreshStaffToken(): Promise<boolean> {
+export async function refreshStaffToken(): Promise<boolean> {
   if (!refreshInFlight) {
     refreshInFlight = doRefreshStaffToken().finally(() => {
       refreshInFlight = null;
@@ -273,7 +273,7 @@ async function doRefreshStaffToken(): Promise<boolean> {
 }
 
 // Registrar el handler una sola vez al importar el módulo.
-onStaffTokenExpired(tryRefreshStaffToken);
+onStaffTokenExpired(refreshStaffToken);
 
 export function staffLogout(): void {
   useStaffSession.getState().end();
