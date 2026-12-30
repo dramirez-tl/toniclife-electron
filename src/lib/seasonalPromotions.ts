@@ -20,6 +20,13 @@
 // (269 con 20 % → 215). No cambia lo que se cobra, así que no sube el nivel
 // del motor: los puntos los decide siempre el servidor.
 //
+// Precio sin centavos (Sistemas, 30-dic-2026: "que se redondeen los decimales
+// para que sean sin centavos"): un "% de descuento" con `priceRounding` deja el
+// precio final de cada pieza en unidades enteras de la moneda ($631 con 20 % =
+// $504.80 → $505 al más cercano, $504 hacia abajo). SÍ cambia lo que se cobra:
+// es el nivel 3 del motor (a una caja de nivel 2 se le valúa con centavos, que
+// es lo que ella cobró).
+//
 // Combinar por grupo (Diego, 14-nov-2026: "el 24 Shake tiene diferentes sabores
 // pero es el mismo producto"): en un "lleva N, paga M" de piezas idénticas, los
 // productos de un mismo GRUPO cuentan juntos (5 de vainilla + 1 de chocolate
@@ -40,9 +47,10 @@
  * Nivel de reglas de este motor. Sube cuando el motor aprende una regla que
  * cambia lo que se cobra: la caja declara su nivel al crear la venta y el
  * servidor la valúa con esas mismas reglas (API: lib/seasonal-client).
- *   1 = motor original (mig 186) · 2 = combinar por grupo (NxmConfig.groups).
+ *   1 = motor original (mig 186) · 2 = combinar por grupo (NxmConfig.groups) ·
+ *   3 = precio sin centavos (PercentOffConfig.priceRounding).
  */
-export const SEASONAL_ENGINE_LEVEL = 2;
+export const SEASONAL_ENGINE_LEVEL = 3;
 
 export type SeasonalPromoChannel = 'pos' | 'online';
 export type SeasonalPromoType =
@@ -92,11 +100,20 @@ export const NXM_GROUP_NAME_MAX = 60;
  *   - discountPoints = true: los puntos y el valor de negocio de las piezas con
  *     descuento bajan en el mismo porcentaje (ver discountedUnitPoints). Sin la
  *     llave, puntos según `pointsMode` (completos o cero).
+ *   - priceRounding: el precio final de cada pieza queda SIN CENTAVOS (ver
+ *     percentOffUnitDiscount). Sin la llave, con centavos como siempre.
  */
 export interface PercentOffConfig {
   percent: number;
   discountPoints?: boolean;
+  priceRounding?: SeasonalPriceRounding;
 }
+/**
+ * Cómo se cierra el precio final de una pieza con "% de descuento":
+ * 'nearest' = al entero más cercano (la mitad sube) · 'down' = se quitan los
+ * centavos (siempre a favor del cliente).
+ */
+export type SeasonalPriceRounding = 'nearest' | 'down';
 /** Precio unitario final por código de país (en el espacio del precio del canal: con IVA en MX). */
 export interface FixedPriceConfig {
   prices: Record<string, number>;
@@ -304,6 +321,37 @@ export function discountedUnitPoints(
   const points = Math.round(roundMoney(pts * keep));
   const businessValue = bv === pts ? points : roundMoney(bv * keep);
   return { points, businessValue };
+}
+
+/**
+ * Descuento de UNA pieza con `percent` % de descuento, en el espacio del precio
+ * del canal (con IVA en México y Frontera; sin impuesto en Estados Unidos, donde
+ * el impuesto se suma después). Sin `rounding` es el porcentaje exacto, como
+ * siempre. Con `rounding` es el descuento que deja el precio final SIN CENTAVOS:
+ *   - 'nearest': al entero más cercano, la mitad sube ($504.80 → $505;
+ *     $250.40 → $250).
+ *   - 'down': se quitan los centavos ($504.80 → $504).
+ * Se calcula con enteros (centavos del precio × centésimas del porcentaje) para
+ * que la caja y el servidor lleguen al mismo número sin ruido binario. Nunca
+ * regala la pieza ni la sube de precio: si el entero no cae entre 0 y el
+ * precio, queda el porcentaje exacto.
+ */
+export function percentOffUnitDiscount(
+  unitPrice: number,
+  percent: number,
+  rounding?: SeasonalPriceRounding | null,
+): number {
+  const price = Number(unitPrice);
+  const pct = Number(percent);
+  const exact = (price * pct) / 100;
+  if (rounding !== 'nearest' && rounding !== 'down') return exact;
+  // precio en centavos × (100 − %) en centésimas = precio final × 1,000,000.
+  const scaled = Math.round(price * 100) * Math.round((100 - pct) * 100);
+  const whole = Math.floor(
+    (scaled + (rounding === 'nearest' ? 500000 : 0)) / 1000000,
+  );
+  if (!(whole > 0) || whole >= price) return exact;
+  return roundMoney(price - whole);
 }
 
 /** % con el que esta promoción descuenta también los puntos; null = no lo hace. */
@@ -628,9 +676,14 @@ export function applySeasonalPromotions(
         if (unitsLeft <= 0) break;
         let perUnit = 0;
         if (promo.type === 'percent_off') {
-          const pct = Number((promo.config as PercentOffConfig).percent);
+          const cfg = promo.config as PercentOffConfig;
+          const pct = Number(cfg.percent);
           if (!(pct > 0) || pct > 100) break;
-          perUnit = (w.line.unitPrice * pct) / 100;
+          perUnit = percentOffUnitDiscount(
+            w.line.unitPrice,
+            pct,
+            cfg.priceRounding,
+          );
         } else {
           const fixed = Number(
             (promo.config as FixedPriceConfig).prices?.[ctx.countryCode],
@@ -761,6 +814,19 @@ function normalizeNxmGroups(raw: unknown): NxmGroup[] {
 }
 
 /**
+ * "Precio sin centavos" capturado en el admin: 'nearest' | 'down', o null si la
+ * promoción cobra con centavos (sin la llave, vacía, false o 'none'). Lanza si
+ * viene otro valor.
+ */
+function normalizePriceRounding(raw: unknown): SeasonalPriceRounding | null {
+  if (raw == null || raw === '' || raw === false || raw === 'none') return null;
+  if (raw === 'nearest' || raw === 'down') return raw;
+  throw new Error(
+    'percent_off: "priceRounding" debe ser "nearest" (al entero más cercano) o "down" (hacia abajo)',
+  );
+}
+
+/**
  * Normaliza y valida la config según el tipo. Regresa la config limpia o lanza
  * Error con el motivo (el controlador lo convierte en 400).
  */
@@ -793,10 +859,12 @@ export function normalizeSeasonalPromoConfig(
         throw new Error(
           'percent_off: "percent" debe ser mayor que 0 y hasta 100',
         );
-      // Sin la regla de puntos la config queda como siempre (solo `percent`).
-      return cfg.discountPoints === true
-        ? { percent: roundMoney(percent), discountPoints: true }
-        : { percent: roundMoney(percent) };
+      // Sin las reglas opcionales la config queda como siempre (solo `percent`).
+      const out: PercentOffConfig = { percent: roundMoney(percent) };
+      if (cfg.discountPoints === true) out.discountPoints = true;
+      const priceRounding = normalizePriceRounding(cfg.priceRounding);
+      if (priceRounding) out.priceRounding = priceRounding;
+      return out;
     }
     case 'fixed_price': {
       const prices = (
