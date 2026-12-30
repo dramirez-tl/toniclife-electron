@@ -15,6 +15,7 @@ import {
   type SeasonalPromotionDef,
 } from '@/lib/seasonalPromotions';
 import { nowLocalIso } from '@/lib/date';
+import { unreachablePromoItems } from '@/lib/promoCart';
 import { usePosCartStore, type SeasonalContext } from './pos-cart.store';
 
 const TZ = 'America/Mexico_City';
@@ -164,5 +165,40 @@ describe('carrito del POS: los puntos en pantalla ya salen con el descuento', ()
     const cart = usePosCartStore.getState().cart;
     expect(cart.totalPoints).toBe(538);
     expect(cart.total).toBe(500.8);
+  });
+
+  // Canje en la misma compra: la caja ofrece y conserva una promoción por
+  // puntos según "puntos del cliente + puntos del carrito". El 30-dic usaba
+  // la copia anterior del motor (puntos completos), ofrecía la promoción y el
+  // servidor la rechazaba al cobrar. Con los puntos reales ya no la ofrece y,
+  // si estaba en el carrito, la detecta como inalcanzable para quitarla.
+  const promoDeEstaCompra = [
+    { productId: 'promo', productSku: 'PROMO-PRUEBA', promoBySale: true, promoMinPoints: 500 },
+  ];
+
+  it('con el 20 % en los puntos, la promoción de 500 ya no se alcanza con este carrito', () => {
+    const store = usePosCartStore.getState();
+    store.setSeasonalContext(ctx([promo()]));
+    store.addItem(product('energy', 313, 269), 1); // 215
+    store.addItem(product('donna', 290, 242), 1); // 194
+    store.addItem(product('cafe', 185, 65), 1); // 65, fuera de la promoción
+    const cart = usePosCartStore.getState().cart;
+    expect(cart.totalPoints).toBe(474);
+    expect(unreachablePromoItems(promoDeEstaCompra, 0, cart.totalPoints)).toEqual([
+      { productId: 'promo', productSku: 'PROMO-PRUEBA', promoMinPoints: 500 },
+    ]);
+    // Si el cliente ya traía puntos en el periodo y con ellos alcanza, se queda.
+    expect(unreachablePromoItems(promoDeEstaCompra, 30, cart.totalPoints)).toEqual([]);
+  });
+
+  it('con puntos completos, el mismo carrito sí la alcanza', () => {
+    const store = usePosCartStore.getState();
+    store.setSeasonalContext(ctx([promo({ config: { percent: 20 } })]));
+    store.addItem(product('energy', 313, 269), 1);
+    store.addItem(product('donna', 290, 242), 1);
+    store.addItem(product('cafe', 185, 65), 1);
+    const cart = usePosCartStore.getState().cart;
+    expect(cart.totalPoints).toBe(576);
+    expect(unreachablePromoItems(promoDeEstaCompra, 0, cart.totalPoints)).toEqual([]);
   });
 });
