@@ -13,6 +13,13 @@
 //   - El kit vendido con "precio especial … sin bono" se marca para que el
 //     reporte Bono de Inscripción lo excluya (kitBonusExcluded).
 //
+// El % también en los puntos (Operaciones, 30-dic-2026: "el 20 % también se
+// debe descontar de los puntos, no solo del precio"): un "% de descuento" con
+// `discountPoints` baja los puntos y el valor de negocio de las piezas con
+// descuento en ese mismo porcentaje. Los puntos de cada pieza quedan en ENTERO
+// (269 con 20 % → 215). No cambia lo que se cobra, así que no sube el nivel
+// del motor: los puntos los decide siempre el servidor.
+//
 // Combinar por grupo (Diego, 14-nov-2026: "el 24 Shake tiene diferentes sabores
 // pero es el mismo producto"): en un "lleva N, paga M" de piezas idénticas, los
 // productos de un mismo GRUPO cuentan juntos (5 de vainilla + 1 de chocolate
@@ -80,9 +87,15 @@ export interface NxmConfig {
 /** Topes de la captura de grupos (admin). */
 export const NXM_MAX_GROUPS = 30;
 export const NXM_GROUP_NAME_MAX = 60;
-/** Porcentaje de descuento sobre el precio del renglón. */
+/**
+ * Porcentaje de descuento sobre el precio del renglón.
+ *   - discountPoints = true: los puntos y el valor de negocio de las piezas con
+ *     descuento bajan en el mismo porcentaje (ver discountedUnitPoints). Sin la
+ *     llave, puntos según `pointsMode` (completos o cero).
+ */
 export interface PercentOffConfig {
   percent: number;
+  discountPoints?: boolean;
 }
 /** Precio unitario final por código de país (en el espacio del precio del canal: con IVA en MX). */
 export interface FixedPriceConfig {
@@ -126,7 +139,10 @@ export interface SeasonalPromotionDef {
   priority: number;
   /** Veces por venta: grupos (nxm), piezas (% / precio fijo) o regalos (regalo). null = sin tope. */
   maxPerSale: number | null;
-  /** Puntos de las piezas COBRADAS con descuento: keep = completos, none = 0. Las gratis siempre 0. */
+  /**
+   * Puntos de las piezas COBRADAS con descuento: keep = completos, none = 0. Las gratis siempre 0.
+   * Con keep, un "% de descuento" con `config.discountPoints` los baja en ese mismo porcentaje.
+   */
   pointsMode: SeasonalPointsMode;
   /** true = el kit de inscripción vendido con esta promo NO genera bono al patrocinador. */
   excludesKitBonus: boolean;
@@ -260,15 +276,71 @@ interface Work {
   consumed: boolean;
   free: number;
   discount: number;
+  /** Piezas del renglón que llevaron % de descuento o precio especial. */
+  discounted: number;
   promo: SeasonalPromotionDef | null;
+}
+
+/**
+ * Puntos y valor de negocio de UNA pieza vendida con `percent` % de descuento
+ * cuando la promoción también descuenta los puntos (30-dic-2026).
+ *   - Puntos: bajan ese porcentaje y quedan en entero, mitad hacia arriba
+ *     (269 → 215.2 → 215; 242 → 193.6 → 194).
+ *   - Valor de negocio: baja ese porcentaje, a centavos ($27 → $21.60). Donde
+ *     es el mismo número que los puntos (México y Frontera) queda igual que
+ *     ellos, para que sigan siendo el mismo número.
+ */
+export function discountedUnitPoints(
+  unitPoints: number,
+  unitBusinessValue: number,
+  percent: number,
+): { points: number; businessValue: number } {
+  const pts = Number(unitPoints) || 0;
+  const bv = Number(unitBusinessValue) || 0;
+  const pct = Number(percent);
+  if (!(pct > 0) || pct > 100) return { points: pts, businessValue: bv };
+  const keep = (100 - pct) / 100;
+  // roundMoney primero: quita el ruido binario antes de redondear a entero.
+  const points = Math.round(roundMoney(pts * keep));
+  const businessValue = bv === pts ? points : roundMoney(bv * keep);
+  return { points, businessValue };
+}
+
+/** % con el que esta promoción descuenta también los puntos; null = no lo hace. */
+function pointsDiscountPercent(promo: SeasonalPromotionDef): number | null {
+  if (promo.type !== 'percent_off') return null;
+  const cfg = promo.config as PercentOffConfig;
+  if (cfg.discountPoints !== true) return null;
+  const pct = Number(cfg.percent);
+  return pct > 0 && pct <= 100 ? pct : null;
 }
 
 function pointsFor(w: Work): { points: number; businessValue: number } {
   const paid = Math.max(0, w.line.quantity - w.free);
-  const factor = w.promo && w.promo.pointsMode === 'none' ? 0 : paid;
+  if (w.promo && w.promo.pointsMode === 'none') {
+    return { points: 0, businessValue: 0 };
+  }
+  const pct = w.promo ? pointsDiscountPercent(w.promo) : null;
+  // Solo las piezas que llevaron el descuento (maxPerSale puede dejar fuera
+  // parte del renglón: esas conservan sus puntos completos).
+  const reduced = pct == null ? 0 : Math.min(w.discounted, paid);
+  if (reduced <= 0) {
+    return {
+      points: roundMoney(w.line.unitPoints * paid),
+      businessValue: roundMoney(w.line.unitBusinessValue * paid),
+    };
+  }
+  const unit = discountedUnitPoints(
+    w.line.unitPoints,
+    w.line.unitBusinessValue,
+    pct as number,
+  );
+  const full = paid - reduced;
   return {
-    points: roundMoney(w.line.unitPoints * factor),
-    businessValue: roundMoney(w.line.unitBusinessValue * factor),
+    points: roundMoney(unit.points * reduced + w.line.unitPoints * full),
+    businessValue: roundMoney(
+      unit.businessValue * reduced + w.line.unitBusinessValue * full,
+    ),
   };
 }
 
@@ -415,6 +487,7 @@ export function applySeasonalPromotions(
         !!line.excluded || quantity <= 0 || !(Number(line.unitPrice) > 0),
       free: 0,
       discount: 0,
+      discounted: 0,
       promo: null,
     };
   });
@@ -576,6 +649,7 @@ export function applySeasonalPromotions(
         unitsLeft -= n;
         units += n;
         w.discount = roundMoney(perUnit * n);
+        w.discounted = n;
         w.consumed = true;
         w.promo = promo;
         discount += w.discount;
@@ -719,7 +793,10 @@ export function normalizeSeasonalPromoConfig(
         throw new Error(
           'percent_off: "percent" debe ser mayor que 0 y hasta 100',
         );
-      return { percent: roundMoney(percent) };
+      // Sin la regla de puntos la config queda como siempre (solo `percent`).
+      return cfg.discountPoints === true
+        ? { percent: roundMoney(percent), discountPoints: true }
+        : { percent: roundMoney(percent) };
     }
     case 'fixed_price': {
       const prices = (
